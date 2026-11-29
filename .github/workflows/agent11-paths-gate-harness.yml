@@ -1,0 +1,59 @@
+name: '№11 — самопроверка путей гейта tools (harness наряда #831)'
+
+# Проверяет, что чинит наряд #831: пустой дефолт tools-гейта давал rc=4 и
+# «no tests ran» — ни одного выполненного теста, остальные пути списка
+# замаскированы. Workflow сам по себе ничего не проверяет исходниками
+# приватного репозитория — он исполняет РЕАЛЬНЫЕ тела шагов из
+# agent11-tools-tests.yml в песочнице с настоящим pytest.
+#
+# Сценарии, доказывающие правку:
+#   preflight — пустой список и список с несуществующим путём отвергаются
+#               ДО запуска pytest (код 1, «TESTS_EMPTY» / «TESTS_MISSING»);
+#   green     — при смешанном списке настоящий тест ВЫПОЛНЯЕТСЯ («passed»),
+#               а шаг остаётся красным (код 1): маскирующего rc=4 больше нет;
+#   red       — код 4 на базе больше не считается «красным тестом»: шаг
+#               красный с «BASE НЕ ПРОВЕРЕН», а не зелёный.
+#
+# Плюс самоконтроль: на ДОРЕФОРМЕННОМ теле шага (список одной командой)
+# тот же смешанный список даёт rc=4 и «no tests ran» — иначе проверка
+# ничего бы не различала.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/agent11-tools-tests.yml'
+      - '.github/workflows/agent11-paths-gate-harness.yml'
+      - 'tools/проверка-путей-831.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/agent11-tools-tests.yml'
+      - '.github/workflows/agent11-paths-gate-harness.yml'
+      - 'tools/проверка-путей-831.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agent11-paths-gate-harness-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  harness:
+    name: Сценарии путей гейта #831
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Окружение Python (pytest 9.0.3 и PyYAML)
+        run: |
+          set -euo pipefail
+          python3 -V
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --disable-pip-version-check pytest==9.0.3 pyyaml
+          "$RUNNER_TEMP/venv/bin/pytest" --version
+          "$RUNNER_TEMP/venv/bin/python" -c "import yaml; print('PyYAML', yaml.__version__)"
+
+      - name: Harness #831 на реальных телах шагов
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/venv/bin/python" tools/проверка-путей-831.py --verbose
