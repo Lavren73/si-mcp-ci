@@ -157,6 +157,22 @@ jobs:
           "PROBE_ASCII_65001_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
           exit 0
 
+      - name: "Точечный репро: почему .cmd падает на шаге [2b/4]"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
+          $repro = Join-Path $env:GITHUB_WORKSPACE 'ci-tools\tools\agent16_windows_cmd_repro.py'
+          if (-not (Test-Path $repro)) { throw "репро не найден: $repro" }
+          $updater = Join-Path $src 'ПОСТАВКА\update-D-MCP.cmd'
+          $out = & python $repro $updater python 2>&1
+          $code = $LASTEXITCODE
+          $out | Tee-Object -FilePath windows-smoke-cmd-repro.log
+          "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke-cmd-repro.log -Append
+          "CMD_REPRO_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+          exit 0
+
       - name: "Сводка и вердикт"
         shell: pwsh
         run: |
@@ -187,6 +203,7 @@ jobs:
           path: |
             windows-smoke*.log
             windows-smoke-summary.txt
+            windows-smoke-cmd-repro.log
             direct-call.log
             env-report.txt
           if-no-files-found: warn
