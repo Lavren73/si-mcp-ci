@@ -78,6 +78,15 @@ def _шаги_из_yaml(текст):
     return шаги
 
 
+def _снять_отступ(строки):
+    """Strip the block indentation, exactly as the YAML block scalar does."""
+    значащие = [с for с in строки if с.strip()]
+    if not значащие:
+        return ""
+    отступ = min(len(с) - len(с.lstrip()) for с in значащие)
+    return "\n".join(с[отступ:] if с.strip() else "" for с in строки).strip("\n") + "\n"
+
+
 def _шаги_из_текста(текст):
     """Fallback without PyYAML: the same bodies, parsed by indentation."""
     шаги = {}
@@ -109,7 +118,7 @@ def _шаги_из_текста(текст):
                             break
                     тело.append(следующая)
                     j += 1
-                шаги[имя] = "\n".join(тело).strip("\n") + "\n"
+                шаги[имя] = _снять_отступ(тело)
                 continue
             j += 1
         i = j
@@ -117,12 +126,46 @@ def _шаги_из_текста(текст):
 
 
 def шаги_из_файла(имя_файла):
-    """Real bodies of the steps of a workflow file."""
+    """Real bodies of the steps of a workflow file.
+
+    The text parser is the primary path: it needs no third-party module, so
+    the harness runs anywhere Python and bash exist. PyYAML is used only as a
+    cross-check (see ``сверка_парсеров``) — the public repository keeps
+    ``tools/*.py`` free of PyYAML.
+    """
     текст = (WORKFLOWS / имя_файла).read_text(encoding="utf-8")
+    return _шаги_из_текста(текст)
+
+
+def сверка_парсеров():
+    """The text parser must give exactly what yaml.safe_load gives.
+
+    Two independent readings of the same file have to agree byte for byte —
+    otherwise the harness would be checking its own parser, not the workflow.
+    """
+    результаты = []
     try:
-        return _шаги_из_yaml(текст)
+        import yaml
     except ImportError:
-        return _шаги_из_текста(текст)
+        результаты.append(("сверка парсеров (нужен PyYAML)", False,
+                            ["PyYAML недоступен — сверка не выполнена"], ""))
+        return результаты
+    # PyYAML есть — сверка обязательна: она доказывает, что harness читает
+    # тело шага так же, как это делает сам Actions.
+    for имя_файла in (HOSTED_WORKFLOW, TOOLS_WORKFLOW):
+        текст = (WORKFLOWS / имя_файла).read_text(encoding="utf-8")
+        по_yaml = _шаги_из_yaml(текст)
+        по_тексту = _шаги_из_текста(текст)
+        расхождения = []
+        if set(по_yaml) != set(по_тексту):
+            расхождения.append("набор шагов различается: yaml=%d, текст=%d"
+                                % (len(по_yaml), len(по_тексту)))
+        for имя in sorted(set(по_yaml) & set(по_тексту)):
+            if по_yaml[имя] != по_тексту[имя]:
+                расхождения.append("тело шага %r различается" % (имя[:40],))
+        результаты.append(("сверка парсеров %s" % имя_файла, not расхождения,
+                            расхождения, ""))
+    return результаты
 
 
 # --------------------------------------------------------------------------
@@ -372,7 +415,8 @@ def синтаксис():
             import yaml
         except ImportError:
             результаты.append(("yaml.safe_load %s" % имя_файла, False,
-                                ["PyYAML недоступен — yaml.safe_load не выполнен"], ""))
+                                ["PyYAML недоступен (pip install pyyaml) — критерий "
+                                 "приёмки «yaml.safe_load» не проверен"], ""))
             continue
         try:
             yaml.safe_load(текст)
@@ -406,7 +450,7 @@ def main():
 
     print("Harness #782/#783 — реальные тела шагов из %s" % WORKFLOWS.relative_to(REPO))
     print("=" * 78)
-    всё = сценарии() + самоконтроль() + синтаксис()
+    всё = сценарии() + самоконтроль() + синтаксис() + сверка_парсеров()
     for имя, ok, расхождения, вывод in всё:
         print("%-4s %s" % ("OK" if ok else "FAIL", имя))
         for деталь in расхождения:
