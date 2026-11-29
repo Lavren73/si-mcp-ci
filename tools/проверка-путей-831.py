@@ -211,6 +211,12 @@ def _песочница(тесты, существующие=()):
     The python is the real interpreter (pytest is installed in it), so the
     exit codes of pytest are the real ones: 4 for a missing path, 0 for a
     passing test.
+
+    The sandbox python is a WRAPPER that execs the running interpreter, not
+    a symlink: a symlink loses the virtualenv (the interpreter resolves its
+    own path and looks for ``pyvenv.cfg`` next to it), so on a runner where
+    pytest lives only inside the venv, ``python -m pytest`` would fail with
+    "No module named pytest" and every scenario would collapse.
     """
     корень = Path(tempfile.mkdtemp(prefix="гейт831-"))
     rt = корень / "rt"
@@ -220,16 +226,43 @@ def _песочница(тесты, существующие=()):
     env["RUNNER_TEMP"] = str(rt)
     env["HOME"] = str(корень / "home")
     (корень / "home").mkdir(parents=True, exist_ok=True)
-    # «venv» → настоящий интерпретатор с настоящим pytest
+    # «venv» → настоящий интерпретатор с настоящим pytest (через exec, не symlink)
     venv_bin = rt / "venv" / "bin"
     venv_bin.mkdir(parents=True)
     python = venv_bin / "python"
-    python.symlink_to(sys.executable)
+    python.write_text(
+        '#!/bin/sh\nexec "%s" "$@"\n' % os.path.abspath(sys.executable),
+        encoding="utf-8")
+    python.chmod(0o755)
     for имя, содержимое in тесты.items():
         путь = src / имя
         путь.parent.mkdir(parents=True, exist_ok=True)
         путь.write_text(содержимое, encoding="utf-8")
+    # настоящий git-репозиторий: шаг preflight печатает `git ls-files` для
+    # отсутствующих путей — в реальном workflow это дерево SI-MCP, здесь то же
+    _git(src, "init", "-q", ".")
+    _git(src, "add", "-A")
     return корень, env, src, существующие
+
+
+def _проверить_песочницу():
+    """The sandbox python must really have pytest — otherwise the scenarios
+    would measure «pytest не установлен», а не поведение гейта."""
+    корень, env, src, _ = _песочница({})
+    try:
+        proc = subprocess.run(
+            [str(rt_python(корень)), "-c", "import pytest; print(pytest.__version__)"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        вывод = proc.stdout.decode("utf-8", "replace").strip()
+        if proc.returncode != 0:
+            return False, "в песочнице нет pytest: %s" % вывод
+        return True, "pytest в песочнице: %s" % вывод
+    finally:
+        subprocess.run(["rm", "-rf", str(корень)], check=False)
+
+
+def rt_python(корень):
+    return корень / "rt" / "venv" / "bin" / "python"
 
 
 ТЕСТ_ПРОХОДИТ = """\
@@ -269,20 +302,22 @@ def _сценарий_red(тело, tests_list):
     env["BASE_SHA"] = "HEAD"
     env["TOOL"] = "tools/проверить-перед-пушем.py"
     # настоящий git-репозиторий с инструментом в базовом коммите
-    subprocess.run(["git", "-C", str(src), "init", "-q", "."], check=True)
     (src / "tools").mkdir(parents=True, exist_ok=True)
     (src / "tools" / "проверить-перед-пушем.py").write_text(
         "import sys\nsys.exit(0)\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(src), "-c", "user.name=harness",
-                    "-c", "user.email=harness@example.invalid", "add", "-A"],
-                   check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(["git", "-C", str(src), "-c", "user.name=harness",
-                    "-c", "user.email=harness@example.invalid", "commit", "-qm", "base"],
-                   check=True, stdout=subprocess.DEVNULL)
+    _git(src, "add", "-A")
+    _git(src, "commit", "-qm", "base")
     try:
         return _запустить(тело, env, корень)
     finally:
         subprocess.run(["rm", "-rf", str(корень)], check=False)
+
+
+def _git(каталог, *args):
+    subprocess.run(["git", "-C", str(каталог), "-c", "user.name=harness",
+                    "-c", "user.email=harness@example.invalid", *args],
+                   check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
 
 
 def _проверки(код, вывод, ожидаемый_код, обязательные_строки, запрещённые=()):
@@ -414,7 +449,9 @@ def main():
 
     print("Harness #831 — реальные тела шагов из %s" % WORKFLOWS.relative_to(REPO))
     print("=" * 78)
-    всё = сценарии() + самоконтроль() + синтаксис() + сверка_парсеров()
+    ок, детали = _проверить_песочницу()
+    песочница = [("песочница: pytest доступен", ок, [] if ок else [детали], детали)]
+    всё = песочница + сценарии() + самоконтроль() + синтаксис() + сверка_парсеров()
     for имя, ok, расхождения, вывод in всё:
         print("%-4s %s" % ("OK" if ok else "FAIL", имя))
         for деталь in расхождения:
