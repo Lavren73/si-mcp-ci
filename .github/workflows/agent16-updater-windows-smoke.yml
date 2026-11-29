@@ -173,6 +173,22 @@ jobs:
           "CMD_REPRO_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
           exit 0
 
+      - name: "Решающий эксперимент: скобки в echo внутри if/else (изоляция + фикс)"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
+          $repro = Join-Path $env:GITHUB_WORKSPACE 'ci-tools\tools\agent16_windows_paren_repro.py'
+          if (-not (Test-Path $repro)) { throw "репро не найден: $repro" }
+          $updater = Join-Path $src 'ПОСТАВКА\update-D-MCP.cmd'
+          $out = & python $repro $updater 2>&1
+          $code = $LASTEXITCODE
+          $out | Tee-Object -FilePath windows-smoke-paren-repro.log
+          "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke-paren-repro.log -Append
+          "PAREN_REPRO_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+          exit 0
+
       - name: "Сводка и вердикт"
         shell: pwsh
         run: |
@@ -204,6 +220,7 @@ jobs:
             windows-smoke*.log
             windows-smoke-summary.txt
             windows-smoke-cmd-repro.log
+            windows-smoke-paren-repro.log
             direct-call.log
             env-report.txt
           if-no-files-found: warn
