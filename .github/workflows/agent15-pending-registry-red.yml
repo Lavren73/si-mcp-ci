@@ -86,6 +86,19 @@ jobs:
           echo "TARGETED_MVN_EXIT=$code"
           echo "TARGETED_LOG_LINES=$(grep -c . "$RUNNER_TEMP/targeted.log")"
           echo "$code" > "$RUNNER_TEMP/targeted.exit"
+          # Шаг сам возвращает код проверки: «ожидаемый RED» — это условие, а не молчаливый 0.
+          # Прежний `exit 0` маскировал шаг: код читался только в следующем шаге, и любой
+          # читатель (или стенд, подменяющий команду) видел «код вынесен из шага».
+          # Условия те же, что считает python-шаг ниже (2 падения, 0 ошибок); шаг вердикта
+          # остаётся источником истины — здесь только решение о статусе самого шага.
+          red=$(grep -E 'Tests run: [0-9]+, Failures: [0-9]+, Errors: [0-9]+, Skipped: [0-9]+' "$RUNNER_TEMP/targeted.log" | tail -1)
+          fail=$(printf '%s' "$red" | sed -n 's/.*Failures: \([0-9]*\).*/\1/p'); fail=${fail:-0}
+          err=$(printf '%s' "$red" | sed -n 's/.*Errors: \([0-9]*\).*/\1/p'); err=${err:-0}
+          if [ "$code" -ne 0 ] && [ "$fail" -eq 2 ] && [ "$err" -eq 0 ]; then
+            echo "EXPECTED_RED_STEP=yes · mvn_exit=$code · $red"
+            exit 1
+          fi
+          echo "EXPECTED_RED_STEP=neutral · mvn_exit=$code · fail=$fail err=$err (решает шаг вердикта)"
           exit 0
       - name: Exact targeted result and expected-RED verdict
         shell: bash
