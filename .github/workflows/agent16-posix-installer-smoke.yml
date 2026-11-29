@@ -1,0 +1,165 @@
+name: SI16 POSIX installer smoke on si1c (exact SHA)
+
+# Наряд #1026 (исполнитель №16). Отдельный live smoke на self-hosted si1c-docker
+# для POSIX/server-layout части PR #700: make_installer.py на точном SHA.
+#
+# Почему отдельный workflow, а не готовый team-tests:
+#   · team-tests жёстко зашит на одну ревизию (b029b9e...) и требует лицензию 1С;
+#   · здесь нужен ТОЛЬКО установщик на POSIX: распаковка клиента и сервера,
+#     самопроверка поставки («ИТОГ: поставка исправна») и отсутствие записи
+#     в профиль EDT — ровно то, что чинит PR #700 (§252 / А1-0491).
+#
+# Изоляция: отдельный HOME, отдельный корень установки (--папка), отдельный
+# каталог отчётов. Профиль EDT и чужие каталоги не трогаются.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Точный 40-символьный SHA SI-MCP (голова PR #700)'
+        required: true
+        default: '7b0b7edd167b5c00aa7b6ef011499e451bf0bd9f'
+      base_sha:
+        description: 'SHA базы для контрольного прогона (пусто — пропустить)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: si16-posix-installer-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: 'si1c — POSIX: установщик, раскладка, самопроверка'
+    runs-on: [self-hosted, Linux, X64, si1c]
+    timeout-minutes: 60
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      TARGET_SHA: ${{ github.event.inputs.sha }}
+      BASE_SHA: ${{ github.event.inputs.base_sha }}
+    steps:
+      - name: Подготовить изолированный каталог прогона
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          BASE="$HOME/si16-posix-smoke"
+          test ! -L "$BASE"
+          mkdir -p "$BASE"
+          RUN="$BASE/run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test ! -e "$RUN"
+          mkdir -m 700 "$RUN"
+          mkdir -m 700 "$RUN/home" "$RUN/root" "$RUN/reports"
+          printf 'SI16 POSIX smoke run; owned by agent 16\n' > "$BASE/OWNER-Agent-16.txt"
+          echo "RUN_DIR=$RUN" >> "$GITHUB_ENV"
+          df -h "$RUN" | tail -1
+
+      - name: Исходники SI-MCP на точном SHA (deploy key)
+        uses: actions/checkout@v4
+        with:
+          repository: Lavren73/SI-MCP
+          ref: ${{ github.event.inputs.sha }}
+          ssh-key: ${{ secrets.SI_MCP_DEPLOY_KEY }}
+          path: si16-src-${{ github.run_id }}
+          persist-credentials: false
+
+      - name: Подтвердить точную ревизию и окружение
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/si16-src-${{ github.run_id }}"
+          HEAD_SHA=$(git -C "$SRC" rev-parse HEAD)
+          echo "HEAD_SHA=$HEAD_SHA"
+          echo "HEAD_TREE=$(git -C "$SRC" rev-parse 'HEAD^{tree}')"
+          echo "HEAD_SUBJECT=$(git -C "$SRC" log -1 --format=%s)"
+          test "$HEAD_SHA" = "$TARGET_SHA" || { echo "SHA MISMATCH: ожидали $TARGET_SHA"; exit 1; }
+          {
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "attempt=$GITHUB_RUN_ATTEMPT"
+            echo "sha=$HEAD_SHA"
+            echo "runner=$(uname -a)"
+            echo "python=$(python3 --version 2>&1)"
+            echo "date_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "host=$(hostname)"
+          } | tee "$RUN_DIR/reports/environment.txt"
+
+      - name: Python-зависимости установщика
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check --user pytest 2>&1 | tail -2 || true
+          python3 -c "import sys; print('python:', sys.version)"
+
+      - name: POSIX-прогон установщика на точном SHA (изолированный корень)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/si16-src-${{ github.run_id }}"
+          export HOME="$RUN_DIR/home"
+          cd "$SRC/client"
+          set +e
+          timeout 1800 python3 make_installer.py --папка "$RUN_DIR/root" --yes \
+            > "$RUN_DIR/reports/installer.log" 2>&1
+          CODE=$?
+          set -e
+          echo "INSTALLER_EXIT=$CODE" | tee "$RUN_DIR/reports/installer.exit"
+          tail -60 "$RUN_DIR/reports/installer.log"
+
+      - name: Проверки: раскладка, самопроверка, профиль EDT не тронут
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG="$RUN_DIR/reports/installer.log"
+          FAILED=0
+          check() { # имя условие подробность
+            if eval "$2"; then echo "PASS $1 — $3"; else echo "FAIL $1 — $3"; FAILED=1; fi
+          }
+          CODE=$(cut -d= -f2 "$RUN_DIR/reports/installer.exit" | tr -d '\r')
+          check "installer_exit_0" '[ "$CODE" = "0" ]' "код возврата установщика = $CODE"
+          check "si_agent_dir" 'test -d "$RUN_DIR/root/si-agent"' "каталог клиента si-agent создан"
+          check "si_edt_dir" 'test -d "$RUN_DIR/root/si-edt"' "каталог исходников сервера si-edt создан"
+          check "server_unpacked" 'grep -q "Сервер: распаковано" "$LOG"' "строка распаковки сервера есть в логе"
+          check "posix_server_step_skipped" 'grep -q "только на Windows, здесь пропущен" "$LOG"' "шаг установки плагина в EDT пропущен на POSIX (фикс PR #700)"
+          check "selfcheck_ran" 'grep -q "ИТОГ: поставка исправна" "$LOG"' "самопроверка поставки завершилась успешно"
+          check "no_edt_profile_write" '! grep -qiE "1C\\\\EDT|\\.metadata\\\\.*si\\.edt\\.mcp|профиль EDT" "$LOG"' "установщик не писал в профиль EDT"
+          check "no_failure_marker" '! grep -q "Установка НЕ завершена" "$LOG"' "нет маркера «Установка НЕ завершена»"
+          echo "--- итог ---"
+          grep -E "ИТОГ:|Сервер:|Клиент:|Установка НЕ завершена" "$LOG" | tail -20 || true
+          echo "POSIX_CHECKS_FAILED=$FAILED" | tee "$RUN_DIR/reports/checks.exit"
+          test "$FAILED" -eq 0
+
+      - name: Контрольный прогон на базе (если задан base_sha) — RED-доказательство
+        if: ${{ github.event.inputs.base_sha != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_SHA="$BASE_SHA"
+          mkdir -p "$RUN_DIR/base"
+          cd "$RUN_DIR/base"
+          git init -q .
+          git remote add origin git@github.com:Lavren73/SI-MCP.git
+          GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes" \
+            git fetch -q --depth=1 origin "$BASE_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          export HOME="$RUN_DIR/home"
+          cd client
+          set +e
+          timeout 1800 python3 make_installer.py --папка "$RUN_DIR/base-root" --yes \
+            > "$RUN_DIR/reports/installer-base.log" 2>&1
+          CODE=$?
+          set -e
+          echo "BASE_INSTALLER_EXIT=$CODE" | tee "$RUN_DIR/reports/installer-base.exit"
+          tail -30 "$RUN_DIR/reports/installer-base.log"
+
+      - name: Сохранить отчёты как артефакты
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: posix-installer-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/si16-posix-smoke/run-${{ github.run_id }}-${{ github.run_attempt }}/reports/
+          if-no-files-found: warn

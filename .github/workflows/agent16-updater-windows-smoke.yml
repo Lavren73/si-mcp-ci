@@ -1,0 +1,91 @@
+name: SI16 Windows updater smoke (exact SHA, hosted windows-latest)
+
+# Наряд #1026 (исполнитель №16). Windows-часть PR #809: ПОСТАВКА/update-D-MCP.cmd.
+#
+# Почему этот workflow в публичном si-mcp-ci, а не в приватном SI-MCP:
+#   · hosted windows-latest в ПРИВАТНОМ репозитории не стартует (job падает с
+#     conclusion=failure и НУЛЕВЫМ числом шагов — runner не поднимается, лог недоступен);
+#   · si-mcp-ci публичный → hosted Windows бесплатен и job честно выполняется.
+#   Замерено: run 46273221921 (SI-MCP, private) — failure, steps=0.
+#
+# Тест из PR #809 (tools/test_update_d_mcp_windows.py) проверяет ровно то, что
+# требует комментарий №11 в наряде #1026:
+#   1. неверный SHA обязан остановиться ДО перемещений/удалений (fail-closed,
+#      sentinel-файл в корне остаётся нетронутым);
+#   2. валидный hash запускает сценарий (rc=0, «ИТОГ: поставка обновлена»);
+#   3. bundles.info.bak-20261125 не удаляется;
+#   4. updater не пишет в профиль EDT (всё в отдельном временном корне).
+#
+# Изоляция: тест сам работает в свежем temp-каталоге; реальный профиль EDT не
+# затрагивается. Шаг с переменными окружения печатает версии среды.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Точный 40-символьный SHA SI-MCP (голова PR #809)'
+        required: true
+        default: '4c733d145a7cffc030253f03d3aa77e7db3ddcb5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: si16-updater-windows-smoke
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: 'windows-latest — CMD updater: неверный SHA и валидный hash'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      TARGET_SHA: ${{ github.event.inputs.sha }}
+    steps:
+      - name: Исходники SI-MCP на точном SHA (deploy key)
+        uses: actions/checkout@v4
+        with:
+          repository: Lavren73/SI-MCP
+          ref: ${{ github.event.inputs.sha }}
+          ssh-key: ${{ secrets.SI_MCP_DEPLOY_KEY }}
+          path: si16-win-src-${{ github.run_id }}
+          persist-credentials: false
+
+      - name: Подтвердить точную ревизию и окружение
+        shell: pwsh
+        run: |
+          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
+          $head = (git -C $src rev-parse HEAD).Trim()
+          $tree = (git -C $src rev-parse 'HEAD^{tree}').Trim()
+          $subject = (git -C $src log -1 --format=%s).Trim()
+          "HEAD_SHA=$head"        | Tee-Object -FilePath env-report.txt
+          "HEAD_TREE=$tree"      | Tee-Object -FilePath env-report.txt -Append
+          "HEAD_SUBJECT=$subject" | Tee-Object -FilePath env-report.txt -Append
+          "RUNNER_OS=$env:RUNNER_OS" | Tee-Object -FilePath env-report.txt -Append
+          "RUNNER_ARCH=$env:RUNNER_ARCH" | Tee-Object -FilePath env-report.txt -Append
+          "PYTHON=$(python --version 2>&1)" | Tee-Object -FilePath env-report.txt -Append
+          "CMD=$((Get-Command cmd.exe).Source)" | Tee-Object -FilePath env-report.txt -Append
+          "DATE_UTC=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))" | Tee-Object -FilePath env-report.txt -Append
+          Get-Content env-report.txt
+          if ($head -ne $env:TARGET_SHA) { throw "SHA MISMATCH: expected $($env:TARGET_SHA), got $head" }
+
+      - name: Прогнать Windows CMD updater smoke
+        shell: pwsh
+        run: |
+          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
+          Set-Location $src
+          $out = & python tools/test_update_d_mcp_windows.py 2>&1
+          $code = $LASTEXITCODE
+          $out | Tee-Object -FilePath windows-smoke.log
+          "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke.log -Append
+          if ($code -ne 0) { throw "Windows updater smoke failed with exit code $code" }
+
+      - name: Сохранить логи как артефакты
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-updater-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            windows-smoke.log
+            env-report.txt
+          if-no-files-found: warn
