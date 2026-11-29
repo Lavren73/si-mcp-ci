@@ -28,6 +28,14 @@ import tempfile
 import textwrap
 import zipfile
 
+# На windows-latest stdout Python по умолчанию cp1252: кириллица в путях
+# вызывает UnicodeEncodeError. Принудительно UTF-8 с заменой непечатаемых.
+for поток in (sys.stdout, sys.stderr):
+    try:
+        поток.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 UPDATER = Path(sys.argv[1]).resolve()
 SANDBOX = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
 CHCP = sys.argv[3] if len(sys.argv) > 3 else ""   # "", "65001" — кодовая страница сессии
