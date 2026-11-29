@@ -48,8 +48,12 @@ def запустить(root: Path, installer: Path, sha: str) -> subprocess.Comp
     cmd = команда(root, installer, sha)
     if CHCP:
         cmd = f"chcp {CHCP} >nul & {cmd}"
+    # ВАЖНО: строка целиком, а не список аргументов.
+    # subprocess со списком применяет экранирование MS CRT (list2cmdline):
+    # внутренние кавычки получают обратный слэш, и cmd.exe перестаёт находить
+    # .cmd (воспроизведено на windows-latest, run 46273953137, PR #809-тест).
     return subprocess.run(
-        ["cmd.exe", "/d", "/c", cmd],
+        f"cmd.exe /d /c {cmd}",
         input="д\r\n",
         text=True,
         encoding="utf-8",

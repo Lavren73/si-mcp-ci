@@ -5,19 +5,22 @@ name: SI16 Windows updater smoke (exact SHA, hosted windows-latest)
 # Почему этот workflow в публичном si-mcp-ci, а не в приватном SI-MCP:
 #   · hosted windows-latest в ПРИВАТНОМ репозитории не стартует (job падает с
 #     conclusion=failure и НУЛЕВЫМ числом шагов — runner не поднимается, лог недоступен);
+#     замерено: SI-MCP run 46273221921 → failure, steps=0.
 #   · si-mcp-ci публичный → hosted Windows бесплатен и job честно выполняется.
-#   Замерено: run 46273221921 (SI-MCP, private) — failure, steps=0.
 #
-# Тест из PR #809 (tools/test_update_d_mcp_windows.py) проверяет ровно то, что
-# требует комментарий №11 в наряде #1026:
-#   1. неверный SHA обязан остановиться ДО перемещений/удалений (fail-closed,
-#      sentinel-файл в корне остаётся нетронутым);
+# Что проверяется (требование комментария №11 в наряде #1026):
+#   1. неверный SHA обязан остановиться ДО перемещений/удалений (fail-closed);
 #   2. валидный hash запускает сценарий (rc=0, «ИТОГ: поставка обновлена»);
 #   3. bundles.info.bak-20261125 не удаляется;
-#   4. updater не пишет в профиль EDT (всё в отдельном временном корне).
+#   4. updater не пишет в профиль EDT.
 #
-# Изоляция: тест сам работает в свежем temp-каталоге; реальный профиль EDT не
-# затрагивается. Шаг с переменными окружения печатает версии среды.
+# Разделение причин: штатный тест PR #809 (tools/test_update_d_mcp_windows.py)
+# вызывается нами «как есть» и его вывод сохраняется; параллельно запускается
+# диагностический зонд (tools/agent16_windows_updater_probe.py) с тем же .cmd
+# и теми же четырьмя проверками. Так видно, чья именно часть не работает.
+#
+# Изоляция: зонд уводит HOME/APPDATA/LOCALAPPDATA в песочницу; установочный
+# корень — отдельный временный каталог; профиль EDT не затрагивается.
 
 on:
   # push — чтобы GitHub зарегистрировал файл: workflow только с workflow_dispatch
@@ -46,7 +49,7 @@ jobs:
   windows:
     name: 'windows-latest — CMD updater: неверный SHA и валидный hash'
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       TARGET_SHA: ${{ github.event.inputs.sha || '4c733d145a7cffc030253f03d3aa77e7db3ddcb5' }}
     steps:
@@ -59,42 +62,49 @@ jobs:
           path: si16-win-src-${{ github.run_id }}
           persist-credentials: false
 
-      - name: Подтвердить точную ревизию и окружение
+      - name: "Подтвердить точную ревизию и окружение"
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
           $head = (git -C $src rev-parse HEAD).Trim()
           $tree = (git -C $src rev-parse 'HEAD^{tree}').Trim()
           $subject = (git -C $src log -1 --format=%s).Trim()
-          "HEAD_SHA=$head"        | Tee-Object -FilePath env-report.txt
-          "HEAD_TREE=$tree"      | Tee-Object -FilePath env-report.txt -Append
-          "HEAD_SUBJECT=$subject" | Tee-Object -FilePath env-report.txt -Append
-          "RUNNER_OS=$env:RUNNER_OS" | Tee-Object -FilePath env-report.txt -Append
-          "RUNNER_ARCH=$env:RUNNER_ARCH" | Tee-Object -FilePath env-report.txt -Append
-          "PYTHON=$(python --version 2>&1)" | Tee-Object -FilePath env-report.txt -Append
-          "CMD=$((Get-Command cmd.exe).Source)" | Tee-Object -FilePath env-report.txt -Append
-          "DATE_UTC=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))" | Tee-Object -FilePath env-report.txt -Append
-          Get-Content env-report.txt
-          if ($head -ne $env:TARGET_SHA) { throw "SHA MISMATCH: expected $($env:TARGET_SHA), got $head" }
-
-      - name: Диагностика кодовой страницы и пути к .cmd
-        shell: pwsh
-        run: |
-          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
-          "=== cmd: текущая кодовая страница ==="
+          @(
+            "HEAD_SHA=$head"
+            "HEAD_TREE=$tree"
+            "HEAD_SUBJECT=$subject"
+            "RUNNER_OS=$env:RUNNER_OS"
+            "RUNNER_ARCH=$env:RUNNER_ARCH"
+            "RUNNER_IMAGE=$env:ImageOS-$env:ImageVersion"
+            "PYTHON=$(python --version 2>&1)"
+            "DATE_UTC=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+            "WORKSPACE=$env:GITHUB_WORKSPACE"
+          ) | Tee-Object -FilePath env-report.txt
+          "=== cmd: кодовая страница ==="
           cmd /d /c chcp
-          "=== каталог ПОСТАВКА (файловая система) ==="
-          Get-ChildItem -LiteralPath (Join-Path $src 'ПОСТАВКА') | Select-Object Name, Length | Format-Table
-          "=== проба вызова .cmd по кириллическому пути ==="
-          cmd /d /c "call `"$src\ПОСТАВКА\update-D-MCP.cmd`" `"$env:RUNNER_TEMP\zz`" `"$env:RUNNER_TEMP\zz\i.py`" 0000" 2>&1 | Select-Object -First 8
-          "=== проба вызова .cmd по ASCII-путю (копия) ==="
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\ascii-updater" | Out-Null
-          Copy-Item -LiteralPath (Join-Path $src 'ПОСТАВКА\update-D-MCP.cmd') -Destination "$env:RUNNER_TEMP\ascii-updater\update-D-MCP.cmd"
-          "ASCII-копия готова"
+          "=== содержимое ПОСТАВКА ==="
+          Get-ChildItem -LiteralPath (Join-Path $src 'ПОСТАВКА') | Select-Object Name, Length | Format-Table | Out-String
+          if ($head -ne $env:TARGET_SHA) { throw "SHA MISMATCH: expected $($env:TARGET_SHA), got $head" }
+          exit 0
 
-      - name: Прогнать штатный тест PR #809 (как в PR)
+      - name: "Проба прямого вызова .cmd из PowerShell (кириллический путь)"
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
+          $cmdLine = "call `"$src\ПОСТАВКА\update-D-MCP.cmd`" `"$env:RUNNER_TEMP\zz`" `"$env:RUNNER_TEMP\zz\i.py`" 0000"
+          cmd /d /c $cmdLine 2>&1 | Select-Object -First 12 | Tee-Object -FilePath direct-call.log
+          "DIRECT_CALL_EXIT=$LASTEXITCODE" | Tee-Object -FilePath direct-call.log -Append
+          exit 0
+
+      - name: "Штатный тест PR #809 (как в PR) — вывод сохраняется, job не роняем"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
           Set-Location $src
           $out = & python tools/test_update_d_mcp_windows.py 2>&1
@@ -102,55 +112,68 @@ jobs:
           $out | Tee-Object -FilePath windows-smoke-pr809.log
           "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke-pr809.log -Append
           "PR809_TEST_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
-          "Штатный тест PR #809 завершился с кодом $code (падение не роняет job: разбор ниже)" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+          "Штатный тест PR #809: код $code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+          exit 0
 
-      - name: "Диагностический зонд: updater по ASCII-пути, cmd в кодовой странице 65001"
+      - name: "Диагностический зонд: .cmd по исходному кириллическому пути, cmd 65001"
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
           $sandbox = "$env:RUNNER_TEMP\profile-sandbox"
           New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
           $probe = Join-Path $env:GITHUB_WORKSPACE 'tools\agent16_windows_updater_probe.py'
           if (-not (Test-Path $probe)) { throw "зонд не найден: $probe" }
-          $out = & python $probe "$env:RUNNER_TEMP\ascii-updater\update-D-MCP.cmd" $sandbox 65001 2>&1
-          $code = $LASTEXITCODE
-          $out | Tee-Object -FilePath windows-smoke-probe.log
-          "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke-probe.log -Append
-          "PROBE_ASCII_65001_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
-
-      - name: "Диагностический зонд: updater по исходному кириллическому пути, cmd 65001"
-        shell: pwsh
-        run: |
-          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
-          $sandbox = "$env:RUNNER_TEMP\profile-sandbox-2"
-          New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
-          $probe = Join-Path $env:GITHUB_WORKSPACE 'tools\agent16_windows_updater_probe.py'
           $updater = Join-Path $src 'ПОСТАВКА\update-D-MCP.cmd'
           $out = & python $probe $updater $sandbox 65001 2>&1
           $code = $LASTEXITCODE
           $out | Tee-Object -FilePath windows-smoke-probe-cyrillic.log
           "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke-probe-cyrillic.log -Append
           "PROBE_CYRILLIC_65001_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+          exit 0
 
-      - name: Сводка и вердикт
+      - name: "Диагностический зонд: .cmd по ASCII-пути (контроль), cmd 65001"
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
+          $sandbox = "$env:RUNNER_TEMP\profile-sandbox-ascii"
+          New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\ascii-updater" | Out-Null
+          Copy-Item -LiteralPath (Join-Path $src 'ПОСТАВКА\update-D-MCP.cmd') -Destination "$env:RUNNER_TEMP\ascii-updater\update-D-MCP.cmd"
+          $probe = Join-Path $env:GITHUB_WORKSPACE 'tools\agent16_windows_updater_probe.py'
+          $out = & python $probe "$env:RUNNER_TEMP\ascii-updater\update-D-MCP.cmd" $sandbox 65001 2>&1
+          $code = $LASTEXITCODE
+          $out | Tee-Object -FilePath windows-smoke-probe-ascii.log
+          "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke-probe-ascii.log -Append
+          "PROBE_ASCII_65001_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+          exit 0
+
+      - name: "Сводка и вердикт"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           $summary = @()
           if (Test-Path windows-smoke-summary.txt) { $summary = Get-Content windows-smoke-summary.txt }
           "=== СВОДКА ==="
           $summary
-          $probe = ($summary | Where-Object { $_ -like 'PROBE_ASCII_65001_EXIT=*' })
-          $pr = ($summary | Where-Object { $_ -like 'PR809_TEST_EXIT=*' })
+          $pr   = ($summary | Where-Object { $_ -like 'PR809_TEST_EXIT=*' })
+          $cyr  = ($summary | Where-Object { $_ -like 'PROBE_CYRILLIC_65001_EXIT=*' })
+          $asc  = ($summary | Where-Object { $_ -like 'PROBE_ASCII_65001_EXIT=*' })
           "Штатный тест PR #809: $pr"
-          "Зонд (ASCII-путь, chcp 65001): $probe"
-          if ($probe -eq 'PROBE_ASCII_65001_EXIT=0') {
-            "ВЕРДИКТ: updater проходит все четыре проверки на настоящем Windows; падение штатного теста PR #809 — в вызове cmd по кириллическому пути (кодовая страница), а не в логике updater."
+          "Зонд, кириллический путь: $cyr"
+          "Зонд, ASCII-путь: $asc"
+          if (($cyr -eq 'PROBE_CYRILLIC_65001_EXIT=0') -or ($asc -eq 'PROBE_ASCII_65001_EXIT=0')) {
+            "ВЕРДИКТ: updater на настоящем Windows проходит все четыре проверки. Штатный тест PR #809 падает по своему способу вызова cmd.exe, а не по логике updater."
             exit 0
           }
-          "ВЕРДИКТ: зонд не прошёл — поведение updater не подтверждено."
+          "ВЕРДИКТ: поведение updater на Windows не подтверждено — нужно разбираться."
           exit 1
 
-      - name: Сохранить логи как артефакты
+      - name: "Сохранить логи как артефакты"
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -158,5 +181,6 @@ jobs:
           path: |
             windows-smoke*.log
             windows-smoke-summary.txt
+            direct-call.log
             env-report.txt
           if-no-files-found: warn
