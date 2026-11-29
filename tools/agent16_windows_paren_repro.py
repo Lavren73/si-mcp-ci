@@ -109,12 +109,12 @@ def переписать_без_скобок(блок: list[str]) -> list[str]:
     return out
 
 
-def собрать_изолированный(блок: list[str], путь: Path) -> None:
+def собрать_изолированный(блок: list[str], путь: Path, site: str) -> None:
     шапка = [
         "@echo off",
         "chcp 65001 >nul",
         "setlocal enabledelayedexpansion",
-        'set "SITE={}"'.format((tmp / "site.zip").as_posix().replace("/", "\\")),
+        'set "SITE={}"'.format(site),
         'set "SITE_CHK=BAD 0000000000000000000000000000000000000000000000000000000000000000"',
         'set "FAILS=0"',
         "",
@@ -163,6 +163,7 @@ def main() -> int:
         env["LOCALAPPDATA"] = str(sandbox / "localappdata")
 
         # ---- V0..V4: изолированный блок -------------------------------
+        site = str(tmp / "site.zip").replace("/", "\\")
         варианты = {
             "V0 блок как есть": блок,
             "V1 обе скобки экранированы": экранировать_скобки(блок),
@@ -172,7 +173,7 @@ def main() -> int:
         }
         for имя, содержимое in варианты.items():
             f = tmp / f"{имя.split()[0]}.cmd"
-            собрать_изолированный(содержимое, f)
+            собрать_изолированный(содержимое, f, site)
             код, вывод = запустить(f, env)
             отчёт(имя, код, вывод)
             (tmp / f"{имя.split()[0]}.out").write_text(вывод, encoding="utf-8")
