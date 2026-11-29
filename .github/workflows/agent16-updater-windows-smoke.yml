@@ -62,6 +62,12 @@ jobs:
           path: si16-win-src-${{ github.run_id }}
           persist-credentials: false
 
+      - name: "Зонд из si-mcp-ci (checkout этого репозитория)"
+        uses: actions/checkout@v4
+        with:
+          path: ci-tools
+          persist-credentials: false
+
       - name: "Подтвердить точную ревизию и окружение"
         shell: pwsh
         run: |
@@ -123,7 +129,7 @@ jobs:
           $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
           $sandbox = "$env:RUNNER_TEMP\profile-sandbox"
           New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
-          $probe = Join-Path $env:GITHUB_WORKSPACE 'tools\agent16_windows_updater_probe.py'
+          $probe = Join-Path $env:GITHUB_WORKSPACE 'ci-tools\tools\agent16_windows_updater_probe.py'
           if (-not (Test-Path $probe)) { throw "зонд не найден: $probe" }
           $updater = Join-Path $src 'ПОСТАВКА\update-D-MCP.cmd'
           $out = & python $probe $updater $sandbox 65001 2>&1
@@ -143,7 +149,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\ascii-updater" | Out-Null
           Copy-Item -LiteralPath (Join-Path $src 'ПОСТАВКА\update-D-MCP.cmd') -Destination "$env:RUNNER_TEMP\ascii-updater\update-D-MCP.cmd"
-          $probe = Join-Path $env:GITHUB_WORKSPACE 'tools\agent16_windows_updater_probe.py'
+          $probe = Join-Path $env:GITHUB_WORKSPACE 'ci-tools\tools\agent16_windows_updater_probe.py'
           $out = & python $probe "$env:RUNNER_TEMP\ascii-updater\update-D-MCP.cmd" $sandbox 65001 2>&1
           $code = $LASTEXITCODE
           $out | Tee-Object -FilePath windows-smoke-probe-ascii.log
