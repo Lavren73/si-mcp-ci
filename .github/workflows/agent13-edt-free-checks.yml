@@ -65,6 +65,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Self-test the zero-test-result guard
+        if: matrix.check == 'server'
+        run: python3 -m unittest discover -s tools -p 'test_require_test_results.py' -v
       - name: Checkout private SI-MCP at exact SHA using read-only deploy key
         uses: actions/checkout@v4
         with:
@@ -352,8 +355,13 @@ jobs:
               raise SystemExit(2)
           PY
           summary_rc=$?
-          echo "SERVER_VERIFY_EXIT=$rc SERVER_TEST_SUMMARY_EXIT=$summary_rc"
-          [ "$rc" -eq 0 ] && [ "$summary_rc" -eq 0 ]
+          # XML files can exist while containing zero tests (or only skipped tests).
+          # Require at least one executed Surefire/Failsafe case; counts-only output
+          # keeps private test names and diagnostics out of this public workflow.
+          python3 tools/require_test_results.py source/server
+          result_guard_rc=$?
+          echo "SERVER_VERIFY_EXIT=$rc SERVER_TEST_SUMMARY_EXIT=$summary_rc SERVER_TEST_RESULT_GUARD_EXIT=$result_guard_rc"
+          [ "$rc" -eq 0 ] && [ "$summary_rc" -eq 0 ] && [ "$result_guard_rc" -eq 0 ]
       - name: Snapshot packaging smoke test (private output not uploaded)
         if: matrix.check == 'snapshot'
         shell: bash
