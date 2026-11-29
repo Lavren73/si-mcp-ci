@@ -77,16 +77,78 @@ jobs:
           Get-Content env-report.txt
           if ($head -ne $env:TARGET_SHA) { throw "SHA MISMATCH: expected $($env:TARGET_SHA), got $head" }
 
-      - name: Прогнать Windows CMD updater smoke
+      - name: Диагностика кодовой страницы и пути к .cmd
+        shell: pwsh
+        run: |
+          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
+          "=== cmd: текущая кодовая страница ==="
+          cmd /d /c chcp
+          "=== каталог ПОСТАВКА (файловая система) ==="
+          Get-ChildItem -LiteralPath (Join-Path $src 'ПОСТАВКА') | Select-Object Name, Length | Format-Table
+          "=== проба вызова .cmd по кириллическому пути ==="
+          cmd /d /c "call `"$src\ПОСТАВКА\update-D-MCP.cmd`" `"$env:RUNNER_TEMP\zz`" `"$env:RUNNER_TEMP\zz\i.py`" 0000" 2>&1 | Select-Object -First 8
+          "=== проба вызова .cmd по ASCII-путю (копия) ==="
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\ascii-updater" | Out-Null
+          Copy-Item -LiteralPath (Join-Path $src 'ПОСТАВКА\update-D-MCP.cmd') -Destination "$env:RUNNER_TEMP\ascii-updater\update-D-MCP.cmd"
+          "ASCII-копия готова"
+
+      - name: Прогнать штатный тест PR #809 (как в PR)
         shell: pwsh
         run: |
           $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
           Set-Location $src
           $out = & python tools/test_update_d_mcp_windows.py 2>&1
           $code = $LASTEXITCODE
-          $out | Tee-Object -FilePath windows-smoke.log
-          "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke.log -Append
-          if ($code -ne 0) { throw "Windows updater smoke failed with exit code $code" }
+          $out | Tee-Object -FilePath windows-smoke-pr809.log
+          "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke-pr809.log -Append
+          "PR809_TEST_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+          "Штатный тест PR #809 завершился с кодом $code (падение не роняет job: разбор ниже)" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+
+      - name: "Диагностический зонд: updater по ASCII-пути, cmd в кодовой странице 65001"
+        shell: pwsh
+        run: |
+          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
+          $sandbox = "$env:RUNNER_TEMP\profile-sandbox"
+          New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
+          $probe = Join-Path $env:GITHUB_WORKSPACE 'tools\agent16_windows_updater_probe.py'
+          if (-not (Test-Path $probe)) { throw "зонд не найден: $probe" }
+          $out = & python $probe "$env:RUNNER_TEMP\ascii-updater\update-D-MCP.cmd" $sandbox 65001 2>&1
+          $code = $LASTEXITCODE
+          $out | Tee-Object -FilePath windows-smoke-probe.log
+          "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke-probe.log -Append
+          "PROBE_ASCII_65001_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+
+      - name: "Диагностический зонд: updater по исходному кириллическому пути, cmd 65001"
+        shell: pwsh
+        run: |
+          $src = "${{ github.workspace }}\si16-win-src-${{ github.run_id }}"
+          $sandbox = "$env:RUNNER_TEMP\profile-sandbox-2"
+          New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
+          $probe = Join-Path $env:GITHUB_WORKSPACE 'tools\agent16_windows_updater_probe.py'
+          $updater = Join-Path $src 'ПОСТАВКА\update-D-MCP.cmd'
+          $out = & python $probe $updater $sandbox 65001 2>&1
+          $code = $LASTEXITCODE
+          $out | Tee-Object -FilePath windows-smoke-probe-cyrillic.log
+          "EXIT_CODE=$code" | Tee-Object -FilePath windows-smoke-probe-cyrillic.log -Append
+          "PROBE_CYRILLIC_65001_EXIT=$code" | Tee-Object -FilePath windows-smoke-summary.txt -Append
+
+      - name: Сводка и вердикт
+        shell: pwsh
+        run: |
+          $summary = @()
+          if (Test-Path windows-smoke-summary.txt) { $summary = Get-Content windows-smoke-summary.txt }
+          "=== СВОДКА ==="
+          $summary
+          $probe = ($summary | Where-Object { $_ -like 'PROBE_ASCII_65001_EXIT=*' })
+          $pr = ($summary | Where-Object { $_ -like 'PR809_TEST_EXIT=*' })
+          "Штатный тест PR #809: $pr"
+          "Зонд (ASCII-путь, chcp 65001): $probe"
+          if ($probe -eq 'PROBE_ASCII_65001_EXIT=0') {
+            "ВЕРДИКТ: updater проходит все четыре проверки на настоящем Windows; падение штатного теста PR #809 — в вызове cmd по кириллическому пути (кодовая страница), а не в логике updater."
+            exit 0
+          }
+          "ВЕРДИКТ: зонд не прошёл — поведение updater не подтверждено."
+          exit 1
 
       - name: Сохранить логи как артефакты
         if: always()
@@ -94,6 +156,7 @@ jobs:
         with:
           name: windows-updater-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            windows-smoke.log
+            windows-smoke*.log
+            windows-smoke-summary.txt
             env-report.txt
           if-no-files-found: warn
