@@ -19,7 +19,11 @@ on:
       tests:
         description: 'Пути тестов через пробел'
         required: true
-        default: 'tests/test_pre_push_root.py'
+        # №11, 29.11.2026 (#831): прежний дефолт `tests/test_pre_push_root.py` в дереве
+        # SI-MCP НЕ существует (`git ls-files` → 0) — гейт по умолчанию запускал pytest
+        # на отсутствующем пути: код 4, «no tests ran», ни одного теста. Дефолт указывает
+        # на существующий корневой тест.
+        default: 'tests/test_skd_tools.py'
       tool:
         description: 'Инструмент, который тест берёт из PRE_PUSH_SCRIPT (для RED на базе)'
         required: true
@@ -73,14 +77,73 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install -q --disable-pip-version-check pytest==9.0.3
           "$RUNNER_TEMP/venv/bin/pytest" --version
 
+      - name: 2б. Список путей — проверка ДО запуска
+        # №11, 29.11.2026 (#831): пустой дефолт гейта. pytest на несуществующем пути
+        # выходит кодом 4 и НЕ запускает остальные пути списка (замер на pytest 9.0.3:
+        # `pytest tests/test_нет_такого.py tests/test_skd_tools.py` → rc=4, «no tests ran»).
+        # Поэтому список проверяется ДО запуска: пустой список и отсутствующие пути
+        # отвергаются явно, а не молча превращаются в «зелёный» прогон ничего.
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/src"
+          total=0
+          missing=""
+          for path in $TESTS; do
+            total=$((total + 1))
+            if [ ! -e "$path" ]; then
+              missing="$missing $path"
+            fi
+          done
+          if [ "$total" -eq 0 ]; then
+            echo "TESTS_EMPTY: список путей пуст — гейт ничего не проверит"
+            exit 1
+          fi
+          if [ -n "$missing" ]; then
+            echo "TESTS_MISSING:$missing — этих путей нет в дереве; гейт ничего не проверит"
+            git -c core.quotePath=false ls-files -- $missing || true
+            exit 1
+          fi
+          echo "TESTS_OK=$total путей: $TESTS"
+
       - name: 3. GREEN на голове
+        # №11, 29.11.2026 (#831): каждый путь гейта гоняется ОТДЕЛЬНО.
+        # Причина: pytest с несуществующим путём в списке выходит кодом 4 и НЕ
+        # запускает остальные пути (замер на живой голове: rc=4, «no tests ran»)
+        # — один отсутствующий путь маскировал весь прогон. Коды 4 (usage error)
+        # и 5 (нет тестов собрано) означают «проверка не выполнена» и никогда не
+        # считаются успехом.
         run: |
           set +e -uo pipefail
           cd "$RUNNER_TEMP/src"
-          "$RUNNER_TEMP/venv/bin/python" -m pytest -q -rA --tb=short -p no:cacheprovider $TESTS 2>&1 | tail -20
-          code=${PIPESTATUS[0]}
-          echo "HEAD_EXIT=$code"
-          exit "$code"
+          worst=0
+          total=0
+          not_checked=0
+          for path in $TESTS; do
+            total=$((total + 1))
+            if [ ! -e "$path" ]; then
+              echo "TESTS_MISSING=$path — путь не найден в дереве, проверка не выполнена"
+              not_checked=1
+              continue
+            fi
+            "$RUNNER_TEMP/venv/bin/python" -m pytest -q -rA --tb=short -p no:cacheprovider "$path" 2>&1 | tail -20
+            code=${PIPESTATUS[0]}
+            echo "TEST_EXIT[$path]=$code"
+            if [ "$code" -eq 4 ] || [ "$code" -eq 5 ]; then
+              echo "TEST_NOT_CHECKED[$path]: pytest не выполнил проверку (код $code) — это не результат теста"
+              not_checked=1
+            elif [ "$code" -ne 0 ] && [ "$worst" -eq 0 ]; then
+              worst=$code
+            fi
+          done
+          if [ "$total" -eq 0 ]; then
+            echo "TESTS_EMPTY: список путей пуст — гейт ничего не проверил"
+            exit 1
+          fi
+          if [ "$not_checked" -ne 0 ] && [ "$worst" -eq 0 ]; then
+            worst=1
+          fi
+          echo "HEAD_EXIT=$worst"
+          exit "$worst"
 
       - name: 4. RED на базе (тот же тест, инструмент из базы)
         if: env.BASE_SHA != ''
@@ -91,10 +154,39 @@ jobs:
           cd "$RUNNER_TEMP/src"
           git show "$BASE_SHA:$TOOL" > "$RUNNER_TEMP/base-tool.py"
           sha256sum "$RUNNER_TEMP/base-tool.py" "$TOOL"
-          PRE_PUSH_SCRIPT="$RUNNER_TEMP/base-tool.py" "$RUNNER_TEMP/venv/bin/python" -m pytest -q -rA --tb=line -p no:cacheprovider $TESTS 2>&1 | tail -20
-          code=${PIPESTATUS[0]}
-          echo "BASE_EXIT=$code (ожидается ненулевой: тест должен ловить дефект базы)"
-          test "$code" -ne 0 || { echo "BASE НЕ КРАСНЫЙ — тест дефект не ловит"; exit 1; }
+          # №11, 29.11.2026 (#831): каждый путь — отдельно, и код 4/5 (pytest не
+          # выполнил путь) НЕ считается «красным»: раньше `test "$code" -ne 0`
+          # проходил при коде 4, и шаг был зелёным, хотя ни одного теста не выполнилось.
+          worst=0
+          total=0
+          not_checked=0
+          for path in $TESTS; do
+            total=$((total + 1))
+            if [ ! -e "$path" ]; then
+              echo "TESTS_MISSING=$path — путь не найден в дереве, проверка не выполнена"
+              not_checked=1
+              continue
+            fi
+            PRE_PUSH_SCRIPT="$RUNNER_TEMP/base-tool.py" "$RUNNER_TEMP/venv/bin/python" -m pytest -q -rA --tb=line -p no:cacheprovider "$path" 2>&1 | tail -20
+            code=${PIPESTATUS[0]}
+            echo "BASE_TEST_EXIT[$path]=$code"
+            if [ "$code" -eq 4 ] || [ "$code" -eq 5 ]; then
+              echo "TEST_NOT_CHECKED[$path]: pytest не выполнил проверку (код $code) — это не «тест поймал дефект»"
+              not_checked=1
+            elif [ "$code" -ne 0 ] && [ "$worst" -eq 0 ]; then
+              worst=$code
+            fi
+          done
+          if [ "$total" -eq 0 ]; then
+            echo "TESTS_EMPTY: список путей пуст — гейт ничего не проверил"
+            exit 1
+          fi
+          if [ "$not_checked" -ne 0 ]; then
+            echo "BASE НЕ ПРОВЕРЕН: путь не выполнен (код 4/5) — красный тест не получен"
+            exit 1
+          fi
+          echo "BASE_EXIT=$worst (ожидается ненулевой: тест должен ловить дефект базы)"
+          test "$worst" -ne 0 || { echo "BASE НЕ КРАСНЫЙ — тест дефект не ловит"; exit 1; }
 
       - name: 5. Сам инструмент в git worktree (живой сценарий F-11)
         run: |
