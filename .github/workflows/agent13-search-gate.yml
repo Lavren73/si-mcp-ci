@@ -86,9 +86,19 @@ jobs:
           fi
           printf '%s\n' "$out" | tail -3
           echo "SEARCH_QUALITY_EXIT=$code"
-          exit 0
+          # №16 29.11.2026 (наряд #956): код возврата search_quality уходит дальше
+          # (шаг 5) и в статус шага. Раньше здесь стоял буквальный `exit 0`, и красный
+          # pytest оставался зелёным — ложная зелень A из разбора #937/#941.
+          echo "SEARCH_QUALITY_EXIT=$code" >> "$GITHUB_ENV"
+          if [ "$code" -ne 0 ]; then
+            echo "ВЕРДИКТ: search_quality вернул код $code — гейт красный"
+          fi
+          exit "$code"
 
       - name: 5. Итог (вердикт по порогу 90 %)
+        # №16 29.11.2026 (наряд #956): шаг отрабатывает всегда, чтобы вердикт печатался
+        # даже когда шаг 4 уже покраснел по search_quality.
+        if: always()
         working-directory: ${{ runner.temp }}/src/client
         run: |
           set +e
@@ -100,6 +110,16 @@ jobs:
           echo "HEAD_SHA=$(cd "$RUNNER_TEMP/src" && git rev-parse HEAD)"
           echo "HEAD_TREE=$(cd "$RUNNER_TEMP/src" && git rev-parse HEAD^{tree})"
           echo "НАБОРОВ_НИЖЕ_ПОРОГА=$FAILED из 4"
-          if [ "$FAILED" -eq 0 ]; then echo "ВЕРДИКТ: все наборы не ниже порога 90 %"; exit 0; fi
-          echo "ВЕРДИКТ: $FAILED набор(ов) ниже порога 90 % — гейт красный";
+          # №16 29.11.2026 (наряд #956): код pytest из шага 4 — часть вердикта.
+          # Пустое значение означает, что шаг 4 не отработал: гейт не подтверждён.
+          SQ="${SEARCH_QUALITY_EXIT:-}"
+          if [ -z "$SQ" ]; then
+            echo "SEARCH_QUALITY: шаг 4 не отработал — код возврата неизвестен"
+            SQ=-1
+          fi
+          echo "SEARCH_QUALITY_EXIT=$SQ"
+          if [ "$FAILED" -eq 0 ] && [ "$SQ" -eq 0 ]; then
+            echo "ВЕРДИКТ: все наборы не ниже порога 90 %, search_quality — зелёный"; exit 0
+          fi
+          echo "ВЕРДИКТ: гейт красный — наборов ниже порога: $FAILED, search_quality: код $SQ";
           exit 1

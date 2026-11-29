@@ -93,13 +93,17 @@ jobs:
           (cd src/server && xvfb-run -a /opt/apache-maven-3.9.9/bin/mvn -B -ntp -Dstyle.color=never \
             -pl targets/default,bundles/si.edt.mcp.server,tests/si.edt.mcp.server.tests -am \
             -Dtest="$CLASSES" verify) > /tmp/mvn_regression.log 2>&1
-          echo "AGENT12_284R_MVN_EXIT label=$PROBE_LABEL rc=$?"
+          # №16 29.11.2026 (наряд #956): rc Maven сохраняем ДО следующих команд — раньше он
+          # печатался, но не влиял на статус шага (ложная зелень D из разбора #937/#941).
+          MVN_RC=$?
+          echo "AGENT12_284R_MVN_EXIT label=$PROBE_LABEL rc=$MVN_RC"
           tail -n 20 /tmp/mvn_regression.log
           LABEL="$PROBE_LABEL" python3 - <<'PY'
-          import glob, os, xml.etree.ElementTree as ET
+          import glob, os, sys, xml.etree.ElementTree as ET
           label = os.environ['LABEL']
           tt = ff = ee = ss = 0
-          for xp in sorted(glob.glob('src/server/tests/si.edt.mcp.server.tests/target/surefire-reports/TEST-*.xml')):
+          файлы = sorted(glob.glob('src/server/tests/si.edt.mcp.server.tests/target/surefire-reports/TEST-*.xml'))
+          for xp in файлы:
               root = ET.parse(xp).getroot()
               t = int(root.attrib.get('tests', 0)); f = int(root.attrib.get('failures', 0))
               e = int(root.attrib.get('errors', 0)); s = int(root.attrib.get('skipped', 0))
@@ -114,5 +118,17 @@ jobs:
                   if st != 'PASS':
                       print(f"AGENT12_284R_BAD {label} {tc.attrib.get('name')}: {st[:250]}")
           print(f"AGENT12_284R_TOTAL {label}: T={tt} F={ff} E={ee} S={ss}")
+          # №16 29.11.2026 (наряд #956): упавшие тесты (failures/errors) — это красный
+          # результат, а не просто строка в логе. Код 3 помечает «тесты упали».
+          if ff or ee:
+              print(f"AGENT12_284R_SUREFIRE_BAD {label}: F={ff} E={ee} FILES={len(файлы)} — есть упавшие тесты")
+              sys.exit(3)
+          print(f"AGENT12_284R_SUREFIRE_OK {label}: F={ff} E={ee} FILES={len(файлы)}")
           PY
+          XML_RC=$?
+          if [ "$MVN_RC" -ne 0 ] || [ "$XML_RC" -ne 0 ]; then
+            echo "AGENT12_284R_VERDICT label=$PROBE_LABEL КРАСНЫЙ: mvn_rc=$MVN_RC surefire_rc=$XML_RC"
+            exit 1
+          fi
+          echo "AGENT12_284R_VERDICT label=$PROBE_LABEL ЗЕЛЁНЫЙ: mvn_rc=0 surefire F=0 E=0"
           exit 0
