@@ -44,8 +44,11 @@ UPDATER = Path(sys.argv[1]).resolve()
 
 
 def запустить(cmd: str, cwd: Path, окружение: dict[str, str]) -> tuple[int, str]:
+    # stdin = «д»: .cmd спрашивает подтверждение владельца и без ответа
+    # останавливается на шаге [1/4], не доходя до [2b/4].
     p = subprocess.run(f"cmd.exe /d /c {cmd}", text=True, encoding="utf-8",
-                       errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       errors="replace", input="д\r\n",
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        timeout=180, check=False, cwd=str(cwd), env=окружение)
     return p.returncode, p.stdout
 
