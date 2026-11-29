@@ -53,7 +53,8 @@ def запустить(cmd: str, cwd: Path, окружение: dict[str, str]) 
 def main() -> int:
     if sys.platform != "win32":
         raise SystemExit("диагноз требует Windows")
-    текст = UPDATER.read_text(encoding="utf-8", errors="replace")
+    байты = UPDATER.read_bytes()
+    текст = байты.decode("utf-8", errors="replace")
     строки = текст.splitlines()
     print(f"ИСХОДНИК: {UPDATER} ({len(строки)} строк)")
     print("Первая строка:", repr(строки[0]))
@@ -66,9 +67,12 @@ def main() -> int:
             (sandbox / d).mkdir(parents=True, exist_ok=True)
 
         # копия .cmd с echo on — правка только во временном каталоге
+        # ВАЖНО: копия БАЙТ-В-БАЙТ (кодировка и CRLF), меняем только первую строку.
+        # Перезапись через write_text ломала кириллицу и переносы — cmd начинал
+        # выполнять куски русских комментариев как команды.
         копия = tmp / "update-D-MCP.cmd"
-        копия.write_text(текст.replace("@echo off", "@echo on", 1), encoding="utf-8", newline="")
-        print(f"КОПИЯ С echo on: {копия} (первая строка: {копия.read_text(encoding='utf-8').splitlines()[0]!r})")
+        копия.write_bytes(байты.replace(b"@echo off", b"@echo on", 1))
+        print(f"КОПИЯ С echo on: {копия} (первая строка: {копия.read_bytes().split(b'\r\n')[0]!r})")
         print()
 
         # mock-установщик и p2-сайт
