@@ -109,6 +109,7 @@ jobs:
           echo "WORKTREE_EXIT=$code"
           if grep -q 'Это не корень репозитория' "$RUNNER_TEMP/wt.err"; then echo "WORKTREE: ОТКАЗ"; exit 1; fi
           echo "WORKTREE: корень признан"
+          exit "$code"  # №12 28.11.2026: код инструмента в статус шага (был только печатью WORKTREE_EXIT)
 
       - name: 6. Тот же инструмент в обычном клоне (контроль для шага 5)
         # №11, 28.11.2026: в прогоне 46125855693 шаг «Компиляция сервера» в worktree дал FAIL

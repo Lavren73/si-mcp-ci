@@ -1,0 +1,57 @@
+name: '№11 — самопроверка гейтов (harness нарядов #782 и #783)'
+
+# Проверяет то, что чинит наряд: код возврата проверки должен управлять
+# статусом шага. Workflow сам по себе ничего не проверяет исходниками
+# приватного репозитория — он исполняет РЕАЛЬНЫЕ тела шагов из
+# agent11-si-mcp-hosted-verify.yml и agent11-tools-tests.yml в песочнице
+# с подставленной падающей и подставленной проходящей проверкой.
+#
+# Сценарии, доказывающие правку:
+#   #782 — падающие focused/client-тесты → шаг красный, FOCUSED_EXIT /
+#          CLIENT_EXIT и диагностика JUnit на месте; проходящие → зелёный;
+#   #783 — инструмент упал с другой ошибкой → шаг красный; ожидаемый отказ
+#          «Это не корень репозитория» → красный; успех → зелёный.
+#
+# Плюс самоконтроль: без строки `exit "$code"` те же сценарии обязаны дать
+# зелёный шаг — иначе проверка ничего не различает.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/agent11-si-mcp-hosted-verify.yml'
+      - '.github/workflows/agent11-tools-tests.yml'
+      - '.github/workflows/agent11-gate-harness.yml'
+      - 'tools/проверка-шагов-782-783.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/agent11-si-mcp-hosted-verify.yml'
+      - '.github/workflows/agent11-tools-tests.yml'
+      - '.github/workflows/agent11-gate-harness.yml'
+      - 'tools/проверка-шагов-782-783.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agent11-gate-harness-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  harness:
+    name: Сценарии гейтов #782 и #783
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Окружение Python (PyYAML для yaml.safe_load)
+        run: |
+          set -euo pipefail
+          python3 -V
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --disable-pip-version-check pyyaml
+          "$RUNNER_TEMP/venv/bin/python" -c "import yaml; print('PyYAML', yaml.__version__)"
+
+      - name: Harness #782/#783 на реальных телах шагов
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/venv/bin/python" tools/проверка-шагов-782-783.py --verbose

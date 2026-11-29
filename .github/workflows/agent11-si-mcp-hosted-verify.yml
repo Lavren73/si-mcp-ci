@@ -100,6 +100,7 @@ jobs:
           code=$?
           set -e
           echo "FOCUSED_EXIT=$code"; tail -15 "$RUNNER_TEMP/focused.log"
+          exit "$code"  # №12 28.11.2026: код возврата фокусных тестов в статус шага (иначе шаг зелёный при красном pytest)
 
       - name: 6. Полный client/tests с JUnit XML
         if: env.SCOPE == 'client' || env.SCOPE == 'both'
@@ -128,6 +129,7 @@ jobs:
           sk=[t for t in tc if t.find('skipped') is not None]
           for t in sk[:10]: print('SKIPPED:', t.get('classname'), t.get('name'))
           PY
+          exit "$code"  # №12 28.11.2026: код возврата полного client/tests в статус шага
 
       - name: 7. Серверные скриптовые тесты (python)
         if: env.SCOPE == 'scripts' || env.SCOPE == 'both'
