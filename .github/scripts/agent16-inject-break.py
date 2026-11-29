@@ -11,11 +11,10 @@
 приватного репозитория). Ничего не коммитится и не отправляется в репозиторий.
 
 Использование:
-    python3 agent16-inject-break.py <корень-дерева> <1|2|3|4|5>
+    python3 agent16-inject-break.py <корень-дерева> <1|2|3|4|5|6|7|8>
 """
 
 import pathlib
-import re
 import sys
 
 # Гейт 1: матрица прав (Java-исходники ↔ TSV).
@@ -41,6 +40,20 @@ BREAK5_OLD = 'def session_search(args: dict) -> str:\n    """Поиск по п�
 BREAK5_NEW = ('def session_search(args: dict) -> str:\n'
               '    """Поиск по прошлым сессиям (уровень 1)."""\n'
               '    raise RuntimeError("сломанный session_search: искать по памяти нельзя")')
+
+# Гейт 6: шаги workflow «№11 — сайт плагина». Проверка берёт тела шагов прямо
+# из YAML, поэтому ломаем сам YAML: шаг сборки перестаёт отличать ненулевой код
+# Maven от нулевого — ровно та ложная зелень, которую гейт и ловит (#765).
+BREAK6_FILE = ".github/workflows/agent11-update-site.yml"
+BREAK6_OLD = "exit $(( kod > 125 ? 1 : kod ))"
+BREAK6_NEW = "exit 0"
+
+# Гейт 7: чистота текстов. Посторонний символ в текстовом файле docs/.
+BREAK7_FILE = "docs/ГЕЙТ-ПОЛОМКА-текст.txt"
+BREAK7_TEXT = "проверка чистоты текста: 漢字 внутри русской строки\n"
+
+# Гейт 8: длина имён в docs/. Имя файла длиннее 80 символов (Н-01).
+BREAK8_NAME = "Г" * 85 + ".txt"
 
 
 def read(path):
@@ -105,7 +118,40 @@ def break5(root: pathlib.Path) -> str:
     return f"{BREAK5_FILE}: session_search всегда бросает"
 
 
-BREAKS = {1: break1, 2: break2, 3: break3, 4: break4, 5: break5}
+def break6(root: pathlib.Path) -> str:
+    path = root / BREAK6_FILE
+    if not path.is_file():
+        raise SystemExit(f"поломка 6: нет файла {BREAK6_FILE}")
+    text = read(path)
+    if BREAK6_OLD not in text:
+        raise SystemExit("поломка 6: якорь не найден")
+    write(path, text.replace(BREAK6_OLD, BREAK6_NEW, 1))
+    return (f"{BREAK6_FILE}: шаг сборки больше не отличает ненулевой код Maven "
+            f"от нулевого (exit ... -> exit 0)")
+
+
+def break7(root: pathlib.Path) -> str:
+    path = root / BREAK7_FILE
+    if path.exists():
+        raise SystemExit(f"поломка 7: файл {BREAK7_FILE} уже есть")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write(path, BREAK7_TEXT)
+    return f"{BREAK7_FILE}: в текст попал посторонний символ (иероглифы)"
+
+
+def break8(root: pathlib.Path) -> str:
+    каталог = root / "docs"
+    if not каталог.is_dir():
+        raise SystemExit("поломка 8: нет каталога docs")
+    path = каталог / BREAK8_NAME
+    if path.exists():
+        raise SystemExit("поломка 8: файл уже есть")
+    write(path, "имя длиннее 80 символов\n")
+    return f"docs/{BREAK8_NAME}: имя файла длиннее 80 символов (Н-01)"
+
+
+BREAKS = {1: break1, 2: break2, 3: break3, 4: break4, 5: break5,
+          6: break6, 7: break7, 8: break8}
 
 # Что ожидается увидеть в выводе сломанного гейта (для самопроверки скрипта).
 EXPECT = {
@@ -114,6 +160,9 @@ EXPECT = {
     3: "FAILED",
     4: "",
     5: "БАГ",
+    6: "ожидался код",
+    7: "ИТОГ",
+    8: "Н-01",
 }
 
 
@@ -124,7 +173,7 @@ def main() -> int:
     root = pathlib.Path(sys.argv[1]).resolve()
     number = int(sys.argv[2])
     if number not in BREAKS:
-        print(f"поломки {number} не существует (доступно 1..5)", file=sys.stderr)
+        print(f"поломки {number} не существует (доступно 1..8)", file=sys.stderr)
         return 2
     description = BREAKS[number](root)
     print(f"INJECTED_BREAK={number}")
