@@ -131,12 +131,10 @@ jobs:
           path: guard
 
       - name: Проверить, что сторож и приватное дерево на месте
-        env:
-          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -eu
-          mkdir -p "$MARKERS"
+          mkdir -p "$RUNNER_TEMP/agent16-volumes-markers"
           guard="guard/tools/сторож-объёмов-tools.py"
           test -f "$guard" || { echo "::error::нет сторожа $guard"; exit 1; }
           got=$(git -C guard rev-parse HEAD)
@@ -156,15 +154,13 @@ jobs:
       # числом → красный по делу. Если контроли сторожа не сходятся, доверять
       # его verdict'у нельзя — прогон обязан упасть.
       - name: Самопроверка сторожа (обязана дать rc=0)
-        env:
-          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
           code=0
           python3 "guard/tools/сторож-объёмов-tools.py" --самопроверка || code=$?
           echo "SELFTEST_EXIT=$code" | tee -a "$GITHUB_ENV"
-          echo "$code" > "$MARKERS/SELFTEST_EXIT"
+          echo "$code" > "$RUNNER_TEMP/agent16-volumes-markers/SELFTEST_EXIT"
           if [ "$code" -ne 0 ]; then
             echo "::error::самопроверка сторожа не сошлась (код $code) — verdict'у сторожа верить нельзя"
             exit 1
@@ -174,19 +170,17 @@ jobs:
       # признака объёма»; код 0 — все назвали объём. Любой другой код — поломка
       # сторожа, и она обязана ронять прогон.
       - name: Основной прогон сторожа по проверочным скриптам
-        env:
-          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
-          mkdir -p "$MARKERS"
+          mkdir -p "$RUNNER_TEMP/agent16-volumes-markers"
           cd source
           code=0
           python3 "$GITHUB_WORKSPACE/guard/tools/сторож-объёмов-tools.py" \
             --каталог tools --таймаут 240 --json "$RUNNER_TEMP/объёмы.json" \
             2>&1 | tee "$RUNNER_TEMP/объёмы.log" || code=${PIPESTATUS[0]}
           echo "GUARD_EXIT=$code" | tee -a "$GITHUB_ENV"
-          echo "$code" > "$MARKERS/GUARD_EXIT"
+          echo "$code" > "$RUNNER_TEMP/agent16-volumes-markers/GUARD_EXIT"
           case "$code" in
             0) echo "сторож: все проверочные скрипты назвали свой объём";;
             1) echo "сторож: есть известные провалы объёма (перечень ниже) — их видно, новые роняют прогон";;
@@ -196,8 +190,6 @@ jobs:
       # Условие 2: регрессия. Новый проверочный скрипт без признака объёма —
       # красный. Известные провалы (чужие зоны) — не ошибка этого гейта.
       - name: Проверка базы объёмов (новый скрипт без признака объёма — красный)
-        env:
-          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
@@ -206,7 +198,7 @@ jobs:
             --отчёт "$RUNNER_TEMP/объёмы.json" \
             --база "$GITHUB_WORKSPACE/.github/baselines/tools-volumes.json" || code=$?
           echo "BASELINE_EXIT=$code" | tee -a "$GITHUB_ENV"
-          echo "$code" > "$MARKERS/BASELINE_EXIT"
+          echo "$code" > "$RUNNER_TEMP/agent16-volumes-markers/BASELINE_EXIT"
           exit "$code"
 
       # Финальный шаг-проверка: все три маркера обязаны на месте и иметь
@@ -218,9 +210,9 @@ jobs:
         run: |
           set -uo pipefail
           fail=0
-          selftest=$(cat "$MARKERS/SELFTEST_EXIT" 2>/dev/null || echo "")
-          guard=$(cat "$MARKERS/GUARD_EXIT" 2>/dev/null || echo "")
-          baseline=$(cat "$MARKERS/BASELINE_EXIT" 2>/dev/null || echo "")
+          selftest=$(cat "$RUNNER_TEMP/agent16-volumes-markers/SELFTEST_EXIT" 2>/dev/null || echo "")
+          guard=$(cat "$RUNNER_TEMP/agent16-volumes-markers/GUARD_EXIT" 2>/dev/null || echo "")
+          baseline=$(cat "$RUNNER_TEMP/agent16-volumes-markers/BASELINE_EXIT" 2>/dev/null || echo "")
           [ "$selftest" = "0" ] || { echo "::error::самопроверка сторожа: код '${selftest:-не выполнилась}'"; fail=1; }
           case "$guard" in
             0|1) ;;
@@ -266,8 +258,6 @@ jobs:
       # осматривает и ничего не называет. Именно такой скрипт сторож обязан
       # поймать как «нет признака объёма», а проверка базы — как регрессию.
       - name: Внести поломку — скрипт без признака объёма
-        env:
-          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -eu
@@ -281,12 +271,10 @@ jobs:
           echo "поломка внесена: source/tools/проверка-инъекция-объёма.py"
 
       - name: Проверка базы обязана покраснеть
-        env:
-          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
-          mkdir -p "$MARKERS"
+          mkdir -p "$RUNNER_TEMP/agent16-volumes-markers"
           cd source
           guard_code=0
           python3 "$GITHUB_WORKSPACE/guard/tools/сторож-объёмов-tools.py" \
@@ -298,7 +286,7 @@ jobs:
             --отчёт "$RUNNER_TEMP/объёмы.json" \
             --база "$GITHUB_WORKSPACE/.github/baselines/tools-volumes.json" || code=$?
           echo "BROKEN_BASELINE_EXIT=$code" | tee -a "$GITHUB_ENV"
-          echo "$code" > "$MARKERS/BROKEN_BASELINE_EXIT"
+          echo "$code" > "$RUNNER_TEMP/agent16-volumes-markers/BROKEN_BASELINE_EXIT"
           if [ "$code" -eq 0 ]; then
             echo "::error::проверка базы не покраснела на заведомо сломанном дереве — она ничего не проверяет"
             exit 1
@@ -331,8 +319,6 @@ jobs:
       # «объём назван: 7», а фикстура печатает 999 — контроль обязан не сойтись.
       # (Существующую фикстуру сторож не переписывает — этим и пользуемся.)
       - name: Внести поломку — фикстура с неверным объёмом
-        env:
-          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -eu
@@ -345,16 +331,14 @@ jobs:
           echo "поломка внесена: фикстура-с-объёмом.py печатает 999 вместо 7"
 
       - name: Самопроверка сторожа обязана покраснеть
-        env:
-          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
-          mkdir -p "$MARKERS"
+          mkdir -p "$RUNNER_TEMP/agent16-volumes-markers"
           code=0
           python3 "guard/tools/сторож-объёмов-tools.py" --самопроверка || code=$?
           echo "BROKEN_SELFTEST_EXIT=$code" | tee -a "$GITHUB_ENV"
-          echo "$code" > "$MARKERS/BROKEN_SELFTEST_EXIT"
+          echo "$code" > "$RUNNER_TEMP/agent16-volumes-markers/BROKEN_SELFTEST_EXIT"
           if [ "$code" -eq 0 ]; then
             echo "::error::самопроверка сторожа не покраснела на заведомо сломанной фикстуре — она ничего не проверяет"
             exit 1
