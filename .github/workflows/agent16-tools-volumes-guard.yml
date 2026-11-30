@@ -1,0 +1,351 @@
+name: '№16 — сторож объёмов для tools/ на hosted (точный SHA, с доказанным красным)'
+
+# Кто:    участник №16.
+# Когда:  30.11.2026.
+# Что:    проверочные скрипты приватного SI-MCP проверяются сторожем объёмов:
+#         каждый прогон должен назвать, сколько объектов он осмотрел. Иначе
+#         «проверка ничего не нашла» и «проверка ничего не просмотрела»
+#         выглядят одинаково.
+# Почему:  наряд #731 (А1-0526). Сторож написан и принят №12 (PASS с
+#         исправлением сводки, коммит ee01cd09), но в CI он не стоял ни разу:
+#         приватный SI-MCP отключает hosted-задачи, а в публичном si-mcp-ci его
+#         не было. Решение владельца от 29.11 — «исправить, приоритет 1; тесты —
+#         hosted si-mcp-ci».
+#
+# Что именно считается гейтом здесь. Сам сторож честно возвращает 1, пока
+# скрипты не называют свой охват, — и эти 14 скриптов чужие зоны, наряд #731
+# прямо запрещает молча чинить их. Поэтому гейтом в CI сделан РЕГРЕССИОННЫЙ
+# счёт: красным становится появление НОВОГО проверочного скрипта без признака
+# объёма. Известные провалы печатаются каждый прогон (их видно), новые — роняют.
+# Два независимых условия, оба обязательны:
+#   1) самопроверка сторожа (--самопроверка) — rc=0: сторож сам исправен;
+#   2) проверка базы объёмов — rc=0: новых скриптов без признака объёма нет.
+# Шаг, который не выполнился, обязан ронять прогон: иначе «зелёный» означал бы
+# «мы ничего не проверяли».
+#
+# Почему этот репозиторий, а не приватный SI-MCP: там hosted-задачи выключены
+# квотой Actions, а раннер si1c — общий и один. Здесь раннер hosted. Код берётся
+# из приватного SI-MCP по deploy key (только чтение) — публичный репозиторий
+# исходников не хранит.
+#
+# Доказанный красный: два прогона в job `proof` вносят поломку и требуют
+# красного кода. Поломка вносится ПОД проверкой, в копии дерева внутри раннера;
+# в репозиторий ничего не уходит.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Точный 40-символьный SHA приватного SI-MCP'
+        required: false
+        default: ''
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/agent16-tools-volumes-guard.yml'
+      - '.github/scripts/agent16-tools-volumes-baseline.py'
+      - '.github/baselines/tools-volumes.json'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/agent16-tools-volumes-guard.yml'
+      - '.github/scripts/agent16-tools-volumes-baseline.py'
+      - '.github/baselines/tools-volumes.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: si-mcp-tools-volumes-${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+env:
+  # Коммит сторожа в приватном SI-MCP, закреплённый по SHA: ветка не уедет и
+  # результат прогона не изменится сам собой. После слияния сторожа в `final`
+  # ссылку здесь надо перевести на `final` и обновить пин.
+  GUARD_SHA: ee01cd09d212341bce5a58c6871dbf562404bb8e
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+
+jobs:
+  # ── Базовый прогон: сторож объёмов на точном SHA приватного репозитория ──
+  volumes:
+    name: 'Сторож объёмов: проверочные скрипты tools/ на точном SHA'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      REQUESTED_SHA: ${{ inputs.sha }}
+      MARKERS: ${{ runner.temp }}/agent16-volumes-markers
+    outputs:
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+    steps:
+      - name: Checkout public workflow wrapper
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout private SI-MCP at exact SHA using read-only deploy key
+        uses: actions/checkout@v4
+        with:
+          repository: Lavren73/SI-MCP
+          ref: ${{ inputs.sha != '' && inputs.sha || 'final' }}
+          ssh-key: ${{ secrets.SI_MCP_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: source
+
+      # Точная SHA, под которой реально проверялись скрипты. При
+      # workflow_dispatch SHA задаёт человек (и обязана существовать); иначе
+      # берётся голова приватного `final` и сразу закрепляется — дальше
+      # проверяется именно она, а не то, что успело приехать.
+      - name: Resolve and verify the exact source SHA
+        id: resolve
+        shell: bash
+        run: |
+          set -eu
+          actual=$(git -C source rev-parse HEAD)
+          echo "SOURCE_SHA=$actual"
+          if [ -n "${REQUESTED_SHA:-}" ]; then
+            [[ "$REQUESTED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Invalid SHA input'; exit 2; }
+            if [ "${actual,,}" != "${REQUESTED_SHA,,}" ]; then
+              echo "::error::запрошенная SHA $REQUESTED_SHA, а в checkout $actual"
+              exit 1
+            fi
+            echo "TARGET_SHA=$REQUESTED_SHA (задана человеком)"
+          else
+            git -C source checkout --quiet --detach "$actual"
+            fixed=$(git -C source rev-parse HEAD)
+            echo "TARGET_SHA=$fixed (голова приватного final, закреплена detach)"
+          fi
+          echo "source_sha=$actual" >> "$GITHUB_OUTPUT"
+
+      # Сторож берётся из приватного репозитория по закреплённому коммиту.
+      - name: Checkout the volumes guard at the pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: Lavren73/SI-MCP
+          ref: ee01cd09d212341bce5a58c6871dbf562404bb8e
+          ssh-key: ${{ secrets.SI_MCP_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: guard
+
+      - name: Проверить, что сторож и приватное дерево на месте
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p "$MARKERS"
+          guard="guard/tools/сторож-объёмов-tools.py"
+          test -f "$guard" || { echo "::error::нет сторожа $guard"; exit 1; }
+          got=$(git -C guard rev-parse HEAD)
+          if [ "$got" != "$GUARD_SHA" ]; then
+            echo "::error::сторож закреплён на $GUARD_SHA, а в checkout $got"
+            exit 1
+          fi
+          echo "сторож: $got"
+          # Проверяемое дерево должно быть НАСТОЯЩИМ checkout'ом: каталог .git
+          # (а не файл worktree'а) иначе скрипт «перед-пушем» честно откажется
+          # работать («Это не корень репозитория») и измерялся бы не тот путь.
+          test -d source/.git || { echo "::error::source/.git — не каталог"; exit 1; }
+          echo "приватное дерево — настоящий checkout"
+
+      # Условие 1: сторож сам исправен. Фикстуры: скрипт без числа → красный,
+      # скрипт с числом → зелёный, ноль объектов → «ложная зелень», rc=1 с
+      # числом → красный по делу. Если контроли сторожа не сходятся, доверять
+      # его verdict'у нельзя — прогон обязан упасть.
+      - name: Самопроверка сторожа (обязана дать rc=0)
+        shell: bash
+        run: |
+          set -uo pipefail
+          code=0
+          python3 "guard/tools/сторож-объёмов-tools.py" --самопроверка || code=$?
+          echo "SELFTEST_EXIT=$code" | tee -a "$GITHUB_ENV"
+          echo "$code" > "$MARKERS/SELFTEST_EXIT"
+          if [ "$code" -ne 0 ]; then
+            echo "::error::самопроверка сторожа не сошлась (код $code) — verdict'у сторожа верить нельзя"
+            exit 1
+          fi
+
+      # Основной прогон сторожа. Код 1 — честный ответ «есть скрипты без
+      # признака объёма»; код 0 — все назвали объём. Любой другой код — поломка
+      # сторожа, и она обязана ронять прогон.
+      - name: Основной прогон сторожа по проверочным скриптам
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "$MARKERS"
+          cd source
+          code=0
+          python3 "$GITHUB_WORKSPACE/guard/tools/сторож-объёмов-tools.py" \
+            --каталог tools --таймаут 240 --json "$RUNNER_TEMP/объёмы.json" \
+            2>&1 | tee "$RUNNER_TEMP/объёмы.log" || code=${PIPESTATUS[0]}
+          echo "GUARD_EXIT=$code" | tee -a "$GITHUB_ENV"
+          echo "$code" > "$MARKERS/GUARD_EXIT"
+          case "$code" in
+            0) echo "сторож: все проверочные скрипты назвали свой объём";;
+            1) echo "сторож: есть известные провалы объёма (перечень ниже) — их видно, новые роняют прогон";;
+            *) echo "::error::сторож упал с кодом $code — это поломка сторожа, а не «провалы объёма»"; exit 1;;
+          esac
+
+      # Условие 2: регрессия. Новый проверочный скрипт без признака объёма —
+      # красный. Известные провалы (чужие зоны) — не ошибка этого гейта.
+      - name: Проверка базы объёмов (новый скрипт без признака объёма — красный)
+        shell: bash
+        run: |
+          set -uo pipefail
+          code=0
+          python3 "$GITHUB_WORKSPACE/.github/scripts/agent16-tools-volumes-baseline.py" \
+            --отчёт "$RUNNER_TEMP/объёмы.json" \
+            --база "$GITHUB_WORKSPACE/.github/baselines/tools-volumes.json" || code=$?
+          echo "BASELINE_EXIT=$code" | tee -a "$GITHUB_ENV"
+          echo "$code" > "$MARKERS/BASELINE_EXIT"
+          exit "$code"
+
+      # Финальный шаг-проверка: все три маркера обязаны на месте и иметь
+      # ожидаемые значения. Шаг, который не запустился, обязан ронять прогон —
+      # иначе «зелёный» означал бы «мы ничего не проверяли».
+      - name: Все проверки сторожей объёмов выполнились
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          fail=0
+          selftest=$(cat "$MARKERS/SELFTEST_EXIT" 2>/dev/null || echo "")
+          guard=$(cat "$MARKERS/GUARD_EXIT" 2>/dev/null || echo "")
+          baseline=$(cat "$MARKERS/BASELINE_EXIT" 2>/dev/null || echo "")
+          [ "$selftest" = "0" ] || { echo "::error::самопроверка сторожа: код '${selftest:-не выполнилась}'"; fail=1; }
+          case "$guard" in
+            0|1) ;;
+            *) echo "::error::основной прогон сторожа: код '${guard:-не выполнился}'"; fail=1;;
+          esac
+          [ "$baseline" = "0" ] || { echo "::error::проверка базы объёмов: код '${baseline:-не выполнилась}'"; fail=1; }
+          [ -f "$RUNNER_TEMP/объёмы.json" ] || { echo "::error::нет отчёта сторожа"; fail=1; }
+          exit "$fail"
+
+  # ── Доказанный красный 1: новый скрипт без признака объёма обязан пойматься ──
+  proof-regression:
+    name: 'Красный прогон: новый скрипт без признака объёма'
+    needs: volumes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      MARKERS: ${{ runner.temp }}/agent16-volumes-markers
+    steps:
+      - name: Checkout public workflow wrapper
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout private SI-MCP at the same exact SHA
+        uses: actions/checkout@v4
+        with:
+          repository: Lavren73/SI-MCP
+          ref: ${{ needs.volumes.outputs.source_sha }}
+          ssh-key: ${{ secrets.SI_MCP_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: source
+
+      - name: Checkout the volumes guard at the pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: Lavren73/SI-MCP
+          ref: ee01cd09d212341bce5a58c6871dbf562404bb8e
+          ssh-key: ${{ secrets.SI_MCP_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: guard
+
+      # Поломка ПОД проверкой: новый проверочный скрипт, который ничего не
+      # осматривает и ничего не называет. Именно такой скрипт сторож обязан
+      # поймать как «нет признака объёма», а проверка базы — как регрессию.
+      - name: Внести поломку — скрипт без признака объёма
+        shell: bash
+        run: |
+          set -eu
+          cat > "source/tools/проверка-инъекция-объёма.py" <<'PY'
+          #!/usr/bin/env python3
+          # Инъекция для доказательства красного прогона: проверочный скрипт,
+          # который ничего не осматривает и не называет свой объём.
+          print("ИТОГ: чисто")
+          raise SystemExit(0)
+          PY
+          echo "поломка внесена: source/tools/проверка-инъекция-объёма.py"
+
+      - name: Проверка базы обязана покраснеть
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "$MARKERS"
+          cd source
+          guard_code=0
+          python3 "$GITHUB_WORKSPACE/guard/tools/сторож-объёмов-tools.py" \
+            --каталог tools --таймаут 240 --json "$RUNNER_TEMP/объёмы.json" \
+            > "$RUNNER_TEMP/объёмы.log" 2>&1 || guard_code=$?
+          echo "код сторожа на сломанном дереве: $guard_code"
+          code=0
+          python3 "$GITHUB_WORKSPACE/.github/scripts/agent16-tools-volumes-baseline.py" \
+            --отчёт "$RUNNER_TEMP/объёмы.json" \
+            --база "$GITHUB_WORKSPACE/.github/baselines/tools-volumes.json" || code=$?
+          echo "BROKEN_BASELINE_EXIT=$code" | tee -a "$GITHUB_ENV"
+          echo "$code" > "$MARKERS/BROKEN_BASELINE_EXIT"
+          if [ "$code" -eq 0 ]; then
+            echo "::error::проверка базы не покраснела на заведомо сломанном дереве — она ничего не проверяет"
+            exit 1
+          fi
+          echo "проверка базы покраснела, как и должна была"
+
+  # ── Доказанный красный 2: самопроверка сторожа обязана уметь краснеть ──
+  proof-selftest:
+    name: 'Красный прогон: самопроверка сторожа обязана краснеть'
+    needs: volumes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MARKERS: ${{ runner.temp }}/agent16-volumes-markers
+    steps:
+      - name: Checkout public workflow wrapper
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout the volumes guard at the pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: Lavren73/SI-MCP
+          ref: ee01cd09d212341bce5a58c6871dbf562404bb8e
+          ssh-key: ${{ secrets.SI_MCP_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: guard
+
+      # Поломка ПОД проверкой: фикстура с неверным числом. Самопроверка ждёт
+      # «объём назван: 7», а фикстура печатает 999 — контроль обязан не сойтись.
+      # (Существующую фикстуру сторож не переписывает — этим и пользуемся.)
+      - name: Внести поломку — фикстура с неверным объёмом
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p "guard/tools/tests/сторож-объёмов"
+          cat > "guard/tools/tests/сторож-объёмов/фикстура-с-объёмом.py" <<'PY'
+          #!/usr/bin/env python3
+          print('проверено файлов: 999')
+          raise SystemExit(0)
+          PY
+          echo "поломка внесена: фикстура-с-объёмом.py печатает 999 вместо 7"
+
+      - name: Самопроверка сторожа обязана покраснеть
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "$MARKERS"
+          code=0
+          python3 "guard/tools/сторож-объёмов-tools.py" --самопроверка || code=$?
+          echo "BROKEN_SELFTEST_EXIT=$code" | tee -a "$GITHUB_ENV"
+          echo "$code" > "$MARKERS/BROKEN_SELFTEST_EXIT"
+          if [ "$code" -eq 0 ]; then
+            echo "::error::самопроверка сторожа не покраснела на заведомо сломанной фикстуре — она ничего не проверяет"
+            exit 1
+          fi
+          echo "самопроверка покраснела, как и должна была"
