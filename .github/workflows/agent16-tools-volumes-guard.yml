@@ -76,7 +76,6 @@ jobs:
     timeout-minutes: 60
     env:
       REQUESTED_SHA: ${{ inputs.sha }}
-      MARKERS: ${{ runner.temp }}/agent16-volumes-markers
     outputs:
       source_sha: ${{ steps.resolve.outputs.source_sha }}
     steps:
@@ -132,6 +131,8 @@ jobs:
           path: guard
 
       - name: Проверить, что сторож и приватное дерево на месте
+        env:
+          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -eu
@@ -155,6 +156,8 @@ jobs:
       # числом → красный по делу. Если контроли сторожа не сходятся, доверять
       # его verdict'у нельзя — прогон обязан упасть.
       - name: Самопроверка сторожа (обязана дать rc=0)
+        env:
+          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
@@ -171,6 +174,8 @@ jobs:
       # признака объёма»; код 0 — все назвали объём. Любой другой код — поломка
       # сторожа, и она обязана ронять прогон.
       - name: Основной прогон сторожа по проверочным скриптам
+        env:
+          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
@@ -191,6 +196,8 @@ jobs:
       # Условие 2: регрессия. Новый проверочный скрипт без признака объёма —
       # красный. Известные провалы (чужие зоны) — не ошибка этого гейта.
       - name: Проверка базы объёмов (новый скрипт без признака объёма — красный)
+        env:
+          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
@@ -229,8 +236,6 @@ jobs:
     needs: volumes
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      MARKERS: ${{ runner.temp }}/agent16-volumes-markers
     steps:
       - name: Checkout public workflow wrapper
         uses: actions/checkout@v4
@@ -261,6 +266,8 @@ jobs:
       # осматривает и ничего не называет. Именно такой скрипт сторож обязан
       # поймать как «нет признака объёма», а проверка базы — как регрессию.
       - name: Внести поломку — скрипт без признака объёма
+        env:
+          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -eu
@@ -274,6 +281,8 @@ jobs:
           echo "поломка внесена: source/tools/проверка-инъекция-объёма.py"
 
       - name: Проверка базы обязана покраснеть
+        env:
+          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
@@ -302,8 +311,6 @@ jobs:
     needs: volumes
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      MARKERS: ${{ runner.temp }}/agent16-volumes-markers
     steps:
       - name: Checkout public workflow wrapper
         uses: actions/checkout@v4
@@ -324,6 +331,8 @@ jobs:
       # «объём назван: 7», а фикстура печатает 999 — контроль обязан не сойтись.
       # (Существующую фикстуру сторож не переписывает — этим и пользуемся.)
       - name: Внести поломку — фикстура с неверным объёмом
+        env:
+          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -eu
@@ -336,6 +345,8 @@ jobs:
           echo "поломка внесена: фикстура-с-объёмом.py печатает 999 вместо 7"
 
       - name: Самопроверка сторожа обязана покраснеть
+        env:
+          MARKERS: ${{ runner.temp }}/agent16-volumes-markers
         shell: bash
         run: |
           set -uo pipefail
