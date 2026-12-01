@@ -3,16 +3,24 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'report - только показать решения сторожа; clean-own - удалить свои просроченные папки прогонов'
+        description: 'report - только показать решения сторожа; clean-own - остановить свой smoke и удалить только свои просроченные папки'
+        type: choice
+        options:
+          - report
+          - clean-own
         required: true
         default: 'report'
-      consent_from:
-        description: 'Имя владельца, чьё согласие получено (напр. agent-11). Без него чужое не удаляется никогда.'
-        required: false
-        default: ''
       min_age_minutes:
-        description: 'Младше этого возраста папку не трогать (параллельный прогон может в ней жить)'
-        required: false
+        description: 'Минимальный возраст папки в минутах; ниже 90 минут значение не задаётся'
+        type: choice
+        options:
+          - '90'
+          - '120'
+          - '180'
+          - '360'
+          - '720'
+          - '1440'
+        required: true
         default: '90'
 permissions:
   contents: read
@@ -21,107 +29,140 @@ concurrency:
   cancel-in-progress: false
 jobs:
   cleanup:
+    # Invalid values are skipped before GitHub schedules any self-hosted runner.
+    if: ${{ contains(fromJSON('["report","clean-own"]'), inputs.mode) && contains(fromJSON('["90","120","180","360","720","1440"]'), inputs.min_age_minutes) }}
     runs-on: [self-hosted, Linux, X64, si1c]
     timeout-minutes: 15
+    env:
+      SMOKE_CLEANUP_MODE: ${{ inputs.mode }}
+      SMOKE_CLEANUP_MIN_AGE_MINUTES: ${{ inputs.min_age_minutes }}
     steps:
       - name: 0. Код домика (нужен tools/cleanup_guard.py)
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: 1. Самопроверка сторожа уборки (правила владельца на 22.11.2026)
+      - name: 1. Validate dispatch inputs before any side effect
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s tools -p 'test_cleanup_guard.py' 2>&1 | tail -3
+          python3 tools/smoke_cleanup_inputs.py
+      - name: 2. Самопроверка сторожа и входов (только временные каталоги)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools -p 'test_*cleanup*.py' 2>&1 | tail -3
       - name: Verify socket addresses and stop only exact own workspace processes; no GUI launch
+        if: ${{ env.SMOKE_CLEANUP_MODE == 'clean-own' }}
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           BASE="$HOME/si1c-team-tests"
-          test ! -L "$BASE" && test -O "$BASE"
+          test -d "$BASE" && test ! -L "$BASE" && test -O "$BASE"
           test "$(cat "$BASE/OWNER.txt")" = 'SI-MCP team test stand; provisioned by agent 11'
-          exec 9>"$BASE/locks/live-tests.lock"
-          flock -w 90 9
-          python3 - <<'PY'
-          import os,pathlib,signal,time,json,ipaddress,socket
-          base=pathlib.Path('/home/runner/si1c-team-tests')
-          ws=base/'runs/43084355230-1/workspace'
-          edt=base/'runs/43070810460-1/edt'
-          out=base/'runs'/('cleanup-'+os.environ['GITHUB_RUN_ID'])
-          if out.exists():raise SystemExit('Refusing existing cleanup directory')
-          out.mkdir(mode=0o700)
-          def listeners():
-              rows=[]
-              for fn,family in [('/proc/net/tcp',socket.AF_INET),('/proc/net/tcp6',socket.AF_INET6)]:
-                  for line in pathlib.Path(fn).read_text().splitlines()[1:]:
-                      a=line.split()
-                      if len(a)<10 or a[3]!='0A':continue
-                      raw,port=a[1].split(':')
-                      if int(port,16)!=45113:continue
-                      b=bytes.fromhex(raw)[::-1] if family==socket.AF_INET else b''.join(bytes.fromhex(raw[i:i+8])[::-1] for i in range(0,32,8))
-                      addr=ipaddress.ip_address(socket.inet_ntop(family,b));v4=getattr(addr,'ipv4_mapped',None)
-                      rows.append({'address':str(addr),'raw_proc_address':raw,'port':45113,'loopback':(v4 or addr).is_loopback})
-              return rows
-          def matches(p):
-              try:
-                  if p.stat().st_uid!=os.getuid():return None
-                  args=(p/'cmdline').read_bytes().split(b'\0')
-                  comm=(p/'comm').read_text().strip()
-                  if comm not in ('java','javaw','1cedt','1cedtcli'):return None
-                  if str(ws).encode() not in args:return None
-                  if not any(a.startswith(str(edt).encode()+b'/') for a in args):return None
-                  start=(p/'stat').read_text().rsplit(')',1)[1].split()[19]
-                  return {'pid':int(p.name),'name':comm,'start':start}
-              except (OSError,ValueError,IndexError):return None
-          before=listeners();targets=[]
-          for p in pathlib.Path('/proc').iterdir():
-              if not p.name.isdecimal():continue
-              x=matches(p)
-              if x:targets.append(x)
-          print('OUR_EXACT_WORKSPACE_PROCESS_COUNT='+str(len(targets)))
-          for x in targets:
-              current=matches(pathlib.Path('/proc')/str(x['pid']))
-              if current and current['start']==x['start']:
-                  try:os.kill(x['pid'],signal.SIGTERM)
-                  except ProcessLookupError:pass
-          until=time.monotonic()+12
-          while time.monotonic()<until:
-              alive=[x for x in targets if matches(pathlib.Path('/proc')/str(x['pid']))==x]
-              if not alive:break
-              time.sleep(1)
-          for x in targets:
-              if matches(pathlib.Path('/proc')/str(x['pid']))==x:
-                  try:os.kill(x['pid'],signal.SIGKILL)
-                  except ProcessLookupError:pass
-          remaining=[x for x in targets if matches(pathlib.Path('/proc')/str(x['pid']))==x]
-          report={'listeners_before':before,'matched_own_processes':targets,'remaining_own_processes':remaining,'listeners_after':listeners(),'other_processes_signalled':False,'gui_started':False,'host_wide_sessions_checked':False}
-          (out/'cleanup.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
-          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('CLEANUP_REPORT='+str(out/'cleanup.json')+'\n')
-          if remaining:raise SystemExit('Own processes remain; inspect without killing anything else')
+          SMOKE_BASE="$BASE" python3 - <<'PY'
+          import os,pathlib,signal,time,json,ipaddress,socket,sys
+          sys.path.insert(0, 'tools')
+          import cleanup_guard
+          base=pathlib.Path(os.environ['SMOKE_BASE'])
+          with cleanup_guard.stand_lock(base, timeout=90):
+              ws=base/'runs/43084355230-1/workspace'
+              edt=base/'runs/43070810460-1/edt'
+              out=base/'runs'/('cleanup-'+os.environ['GITHUB_RUN_ID'])
+              if out.exists():raise SystemExit('Refusing existing cleanup directory')
+              out.mkdir(mode=0o700)
+              def listeners():
+                  count=non_loopback=0
+                  for fn,family in [('/proc/net/tcp',socket.AF_INET),('/proc/net/tcp6',socket.AF_INET6)]:
+                      for line in pathlib.Path(fn).read_text().splitlines()[1:]:
+                          a=line.split()
+                          if len(a)<10 or a[3]!='0A':continue
+                          raw,port=a[1].split(':')
+                          if int(port,16)!=45113:continue
+                          b=bytes.fromhex(raw)[::-1] if family==socket.AF_INET else b''.join(bytes.fromhex(raw[i:i+8])[::-1] for i in range(0,32,8))
+                          addr=ipaddress.ip_address(socket.inet_ntop(family,b));v4=getattr(addr,'ipv4_mapped',None)
+                          count+=1
+                          if not (v4 or addr).is_loopback:non_loopback+=1
+                  return {'count':count,'non_loopback_count':non_loopback}
+              def matches(p):
+                  try:
+                      if p.stat().st_uid!=os.getuid():return None
+                      args=(p/'cmdline').read_bytes().split(b'\0')
+                      comm=(p/'comm').read_text().strip()
+                      if comm not in ('java','javaw','1cedt','1cedtcli'):return None
+                      if str(ws).encode() not in args:return None
+                      if not any(a.startswith(str(edt).encode()+b'/') for a in args):return None
+                      start=(p/'stat').read_text().rsplit(')',1)[1].split()[19]
+                      return {'pid':int(p.name),'name':comm,'start':start}
+                  except (OSError,ValueError,IndexError):return None
+              before=listeners();targets=[]
+              for p in pathlib.Path('/proc').iterdir():
+                  if not p.name.isdecimal():continue
+                  x=matches(p)
+                  if x:targets.append(x)
+              print('OUR_EXACT_WORKSPACE_PROCESS_COUNT='+str(len(targets)))
+              for x in targets:
+                  current=matches(pathlib.Path('/proc')/str(x['pid']))
+                  if current and current['start']==x['start']:
+                      try:os.kill(x['pid'],signal.SIGTERM)
+                      except ProcessLookupError:pass
+              until=time.monotonic()+12
+              while time.monotonic()<until:
+                  alive=[x for x in targets if matches(pathlib.Path('/proc')/str(x['pid']))==x]
+                  if not alive:break
+                  time.sleep(1)
+              for x in targets:
+                  if matches(pathlib.Path('/proc')/str(x['pid']))==x:
+                      try:os.kill(x['pid'],signal.SIGKILL)
+                      except ProcessLookupError:pass
+              remaining=[x for x in targets if matches(pathlib.Path('/proc')/str(x['pid']))==x]
+              report={'listeners_before':before,'matched_own_process_count':len(targets),'remaining_own_process_count':len(remaining),'listeners_after':listeners(),'other_processes_signalled':False,'gui_started':False,'host_wide_sessions_checked':False}
+              (out/'cleanup.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
+              with open(os.environ['GITHUB_ENV'],'a') as f:f.write('CLEANUP_REPORT='+str(out/'cleanup.json')+'\n')
+              if remaining:raise SystemExit('Own processes remain; inspect without killing anything else')
           PY
       - name: 2. Инвентарь и решение по каждой папке прогонов
         shell: bash
         run: |
           set -euo pipefail
           BASE="$HOME/si1c-team-tests"
-          test ! -L "$BASE" && test -O "$BASE"
-          echo "МЕСТО_ДО:"; df -h "$BASE" | tail -1; du -sh "$BASE/runs" 2>/dev/null || echo 'нет каталога runs'
-          ARGS=(--root "$BASE" --requester agent-11 --min-age "${{ github.event.inputs.min_age_minutes || '90' }}")
-          if [ -n "${{ github.event.inputs.consent_from }}" ]; then ARGS+=(--consent-from "${{ github.event.inputs.consent_from }}"); fi
-          if [ "${{ github.event.inputs.mode }}" = 'clean-own' ]; then
-            ARGS+=(--apply --journal "$BASE/runs/cleanup-journal-${{ github.run_id }}.json")
+          test -d "$BASE" && test ! -L "$BASE" && test -O "$BASE"
+          test "$(cat "$BASE/OWNER.txt")" = 'SI-MCP team test stand; provisioned by agent 11'
+          FREE_KIB_BEFORE="$(df -Pk "$BASE" | awk 'NR == 2 {print $4}')"
+          RUNS_KIB_BEFORE="$(du -sk "$BASE/runs" 2>/dev/null | awk '{print $1}' || true)"
+          echo "FREE_KIB_BEFORE=${FREE_KIB_BEFORE:-0} RUNS_KIB_BEFORE=${RUNS_KIB_BEFORE:-0}"
+          ARGS=(--root "$BASE" --requester agent-11 --min-age "$SMOKE_CLEANUP_MIN_AGE_MINUTES")
+          if [ "$SMOKE_CLEANUP_MODE" = 'clean-own' ]; then
+            ARGS+=(--apply --journal "$BASE/runs/cleanup-journal-$GITHUB_RUN_ID.json")
           fi
-          python3 tools/cleanup_guard.py "${ARGS[@]}"
-          echo "МЕСТО_ПОСЛЕ:"; df -h "$BASE" | tail -1; du -sh "$BASE/runs" 2>/dev/null || true
-          echo 'Правило: чужое не трогаем; своё по метке OWNER и старше min-age удаляем; /opt/1cv8, /opt/1cedt, test-ib, toolcache, locks - никогда.'
+          GUARD_LOG="$RUNNER_TEMP/cleanup-guard.log"
+          set +e
+          python3 tools/cleanup_guard.py "${ARGS[@]}" >"$GUARD_LOG" 2>&1
+          GUARD_EXIT=$?
+          set -e
+          echo "GUARD_EXIT=$GUARD_EXIT"
+          if [ "$GUARD_EXIT" -ne 0 ]; then echo 'GUARD_VERDICT=FAIL'; exit "$GUARD_EXIT"; fi
+          SUMMARY=$(grep -E '^CANDIDATES=[0-9]+ ALLOWED=[0-9]+$' "$GUARD_LOG" | tail -1 || true)
+          if [ -z "$SUMMARY" ]; then echo 'GUARD_VERDICT=FAIL'; exit 1; fi
+          echo "GUARD_SUMMARY=$SUMMARY"
+          if [ "$SMOKE_CLEANUP_MODE" = 'clean-own' ]; then
+            ACTION_COUNTS=$(grep -oE '^REMOVED=[0-9]+ REFUSED=[0-9]+' "$GUARD_LOG" | tail -1 || true)
+            echo "GUARD_ACTION_COUNTS=${ACTION_COUNTS:-MISSING}"
+          else
+            echo 'GUARD_ACTION_COUNTS=NOT_APPLIED'
+          fi
+          echo 'GUARD_VERDICT=PASS'
+          FREE_KIB_AFTER="$(df -Pk "$BASE" | awk 'NR == 2 {print $4}')"
+          RUNS_KIB_AFTER="$(du -sk "$BASE/runs" 2>/dev/null | awk '{print $1}' || true)"
+          echo "FREE_KIB_AFTER=${FREE_KIB_AFTER:-0} RUNS_KIB_AFTER=${RUNS_KIB_AFTER:-0}"
       - name: 3. Отчёт сторожа и журнал уборки
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           BASE="$HOME/si1c-team-tests"
-          { [ -f "$BASE/runs/cleanup-journal-${{ github.run_id }}.json" ] \
-            && cp "$BASE/runs/cleanup-journal-${{ github.run_id }}.json" "$RUNNER_TEMP/cleanup-journal.json"; } || true
+          { [ -f "$BASE/runs/cleanup-journal-$GITHUB_RUN_ID.json" ] \
+            && cp "$BASE/runs/cleanup-journal-$GITHUB_RUN_ID.json" "$RUNNER_TEMP/cleanup-journal.json"; } || true
           test ! -e "$RUNNER_TEMP/cleanup-journal.json" || echo "JOURNAL=$RUNNER_TEMP/cleanup-journal.json" >> "$GITHUB_ENV"
       - name: Preserve cleanup metadata only
         if: always() && env.CLEANUP_REPORT != ''

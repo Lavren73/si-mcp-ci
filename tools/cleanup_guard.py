@@ -16,11 +16,15 @@
 относительно корня прогонов. Никаких «на глаз по имени папки».
 """
 import argparse
+import contextlib
+import fcntl
 import json
+import math
 import os
 import pathlib
 import re
 import shutil
+import stat
 import sys
 import time
 
@@ -296,6 +300,12 @@ def decide(path, requester=SELF, consent_from=None, now=None, min_age=MIN_AGE_MI
            root=None, claim_list=None, allow_list=None):
     """(можно_ли, причина) для одной папки. Причина - всегда проверяемый факт."""
     global CLAIM_LIST, WHOLE_RUN_ALLOWLIST
+    try:
+        min_age = float(min_age)
+    except (TypeError, ValueError, OverflowError):
+        return False, 'invalid-min-age'
+    if not math.isfinite(min_age) or min_age < 0:
+        return False, 'invalid-min-age'
     if claim_list is not None:
         CLAIM_LIST = claim_list
     if allow_list is not None:
@@ -405,37 +415,118 @@ def scan(root=None, requester=SELF, consent_from=None, now=None, min_age=MIN_AGE
     return rows
 
 
+class CleanupLockError(RuntimeError):
+    """The shared-runner cleanup lock is missing, unsafe, or timed out."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+@contextlib.contextmanager
+def stand_lock(root=None, timeout=90):
+    """Take the shared lock without following a symlink; destructive callers serialize across repos."""
+    base = pathlib.Path(root or RUN_ROOT)
+    dir_fd = lock_fd = None
+    locked = False
+    try:
+        base_stat = base.lstat()
+        if (stat.S_ISLNK(base_stat.st_mode) or not stat.S_ISDIR(base_stat.st_mode)
+                or base_stat.st_uid != os.getuid() or base_stat.st_mode & 0o022):
+            raise CleanupLockError('unsafe-stand-root')
+        base_real = base.resolve(strict=True)
+        if str(base_real) != os.path.abspath(str(base)):
+            raise CleanupLockError('noncanonical-stand-root')
+        dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        dir_flags |= getattr(os, 'O_CLOEXEC', 0)
+        dir_fd = os.open(str(base_real / 'locks'), dir_flags)
+        dir_stat = os.fstat(dir_fd)
+        if (not stat.S_ISDIR(dir_stat.st_mode) or dir_stat.st_uid != os.getuid()
+                or dir_stat.st_mode & 0o022):
+            raise CleanupLockError('unsafe-lock-directory')
+        lock_flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+        lock_flags |= getattr(os, 'O_CLOEXEC', 0)
+        lock_fd = os.open('live-tests.lock', lock_flags, 0o600, dir_fd=dir_fd)
+        lock_stat = os.fstat(lock_fd)
+        if (not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_uid != os.getuid()
+                or lock_stat.st_nlink != 1):
+            raise CleanupLockError('unsafe-lock-file')
+        named_stat = os.stat('live-tests.lock', dir_fd=dir_fd, follow_symlinks=False)
+        if (not stat.S_ISREG(named_stat.st_mode)
+                or (named_stat.st_dev, named_stat.st_ino) != (lock_stat.st_dev, lock_stat.st_ino)):
+            raise CleanupLockError('lock-path-changed')
+        os.fchmod(lock_fd, 0o600)
+        try:
+            timeout = float(timeout)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise CleanupLockError('invalid-lock-timeout') from exc
+        if not math.isfinite(timeout) or timeout < 0:
+            raise CleanupLockError('invalid-lock-timeout')
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise CleanupLockError('lock-timeout')
+                time.sleep(0.1)
+        yield
+    except CleanupLockError:
+        raise
+    except OSError as exc:
+        raise CleanupLockError('lock-unavailable') from exc
+    finally:
+        if lock_fd is not None:
+            if locked:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            os.close(lock_fd)
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
 def apply_deletions(rows, journal, requester=SELF, consent_from=None,
                     now=None, min_age=MIN_AGE_MINUTES, root=None, claim_list=None,
                     allow_list=None):
-    """Удаляет только то, что разрешил decide; перед unlink - повторная проверка.
-
-    Перепроверка обязана идти с теми же requester и согласием, что и скан:
-    иначе прогон от имени agent-14 снесёт чужие папки только потому, что в
-    момент удаления их посчитали своими по умолчанию.
-    """
+    """Удаляет только разрешённое, под общим lock и с перепроверкой прямо перед unlink."""
     removed, refused = [], []
-    for row in rows:
-        path = row['path']
-        if not row['delete']:
-            refused.append({'path': path, 'reason': row['reason']})
-            continue
-        allowed, reason = decide(path, requester=requester, consent_from=consent_from,
-                                  now=now, min_age=min_age, root=root,
-                                  claim_list=claim_list,   # диск мог измениться
-                                  allow_list=allow_list)
-        if not allowed:
-            refused.append({'path': path, 'reason': 'changed-to-' + reason})
-            continue
-        shutil.rmtree(path)
-        removed.append({'path': path, 'reason': reason})
-    pathlib.Path(journal).write_text(json.dumps(
-        {'removed': removed, 'refused': refused, 'protected_roots': list(PROTECTED_ROOTS),
-         'consent_claimed_by': consent_from,
-         'whole_run_allowlist': WHOLE_RUN_ALLOWLIST,
-         'consent_note': 'consent-from is the caller assertion, not an authentication'},
-        indent=2), encoding='utf-8')
+    with stand_lock(root or RUN_ROOT):
+        for row in rows:
+            path = row['path']
+            if not row['delete']:
+                refused.append({'path': path, 'reason': row['reason']})
+                continue
+            allowed, reason = decide(path, requester=requester, consent_from=consent_from,
+                                      now=now, min_age=min_age, root=root,
+                                      claim_list=claim_list,   # диск мог измениться
+                                      allow_list=allow_list)
+            if not allowed:
+                refused.append({'path': path, 'reason': 'changed-to-' + reason})
+                continue
+            shutil.rmtree(path)
+            removed.append({'path': path, 'reason': reason})
+        pathlib.Path(journal).write_text(json.dumps(
+            {'removed': removed, 'refused': refused, 'protected_roots': list(PROTECTED_ROOTS),
+             'consent_claimed_by': consent_from,
+             'whole_run_allowlist': WHOLE_RUN_ALLOWLIST,
+             'consent_note': 'consent-from is the caller assertion, not an authentication'},
+            indent=2), encoding='utf-8')
     return removed, refused
+
+
+def parse_min_age(value):
+    """Parse a finite, non-negative age; float('nan') would bypass age checks."""
+    try:
+        age = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise argparse.ArgumentTypeError('min-age must be a finite number >= 0') from exc
+    if not math.isfinite(age) or age < 0:
+        raise argparse.ArgumentTypeError('min-age must be a finite number >= 0')
+    return age
 
 
 def main(argv=None):
@@ -446,7 +537,7 @@ def main(argv=None):
                         help='от кого получено согласие (имя владельца папки, напр. agent-11). '
                              'Внимание: это утверждение вызывающего, а не аутентификация - '
                              'сторож не умеет проверить, что согласование действительно было')
-    parser.add_argument('--min-age', type=float, default=MIN_AGE_MINUTES)
+    parser.add_argument('--min-age', type=parse_min_age, default=MIN_AGE_MINUTES)
     parser.add_argument('--apply', action='store_true',
                         help='удалять; без флага - только отчёт')
     parser.add_argument('--journal', default='')
@@ -473,11 +564,15 @@ def main(argv=None):
     removed, refused = ([], [])
     if args.apply:
         journal = args.journal or os.path.join(args.root, 'runs', 'cleanup-journal.json')
-        removed, refused = apply_deletions(rows, journal, requester=args.requester,
-                                            consent_from=(args.consent_from or None),
-                                            min_age=args.min_age, root=args.root,
-                                            claim_list=(args.claim_list or None),
-                                            allow_list=(args.allow_list or None))
+        try:
+            removed, refused = apply_deletions(rows, journal, requester=args.requester,
+                                                consent_from=(args.consent_from or None),
+                                                min_age=args.min_age, root=args.root,
+                                                claim_list=(args.claim_list or None),
+                                                allow_list=(args.allow_list or None))
+        except CleanupLockError as exc:
+            print('CLEANUP_LOCK=REFUSED reason=%s' % exc.code)
+            return 2
         print('REMOVED=%d REFUSED=%d JOURNAL=%s' % (len(removed), len(refused), journal))
     print('CANDIDATES=%d ALLOWED=%d' % (len(rows), sum(1 for r in rows if r['delete'])))
     return 0
