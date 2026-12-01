@@ -99,16 +99,35 @@ jobs:
           with open(os.environ['GITHUB_ENV'],'a') as f:f.write('CLEANUP_REPORT='+str(out/'cleanup.json')+'\n')
           if remaining:raise SystemExit('Own processes remain; inspect without killing anything else')
           PY
+      # №13, 01.12.2026, #1175: inputs уходят в env, а не в текст скрипта.
+      # Кто: №13. Когда: 01.12.2026.
+      # Что: прямые ${{ inputs.* }} в run: заменены на env-переменные; mode и
+      # возраст валидируются до всякой работы (fail closed).
+      # Почему: доказанная shell-инъекция — $(...) и кавычка+";" исполнялись
+      # в шаге 2, инъекция через mode принудительно включала --apply; невалидный
+      # mode молча уходил в report, nan/-5 обходили too-fresh.
+      # Основание: наряд #1175, пп.1–2 (аудит safety workflow-dispatch inputs).
       - name: 2. Инвентарь и решение по каждой папке прогонов
         shell: bash
+        env:
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_CONSENT_FROM: ${{ github.event.inputs.consent_from }}
+          INPUT_MIN_AGE: ${{ github.event.inputs.min_age_minutes || '90' }}
         run: |
           set -euo pipefail
+          case "$INPUT_MODE" in
+            report|clean-own) ;;
+            *) echo "ERROR: invalid mode '$INPUT_MODE' (allowed: report, clean-own)"; exit 1 ;;
+          esac
+          if ! [[ "$INPUT_MIN_AGE" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+            echo "ERROR: invalid min_age_minutes '$INPUT_MIN_AGE' (allowed: non-negative number)"; exit 1
+          fi
           BASE="$HOME/si1c-team-tests"
           test ! -L "$BASE" && test -O "$BASE"
           echo "МЕСТО_ДО:"; df -h "$BASE" | tail -1; du -sh "$BASE/runs" 2>/dev/null || echo 'нет каталога runs'
-          ARGS=(--root "$BASE" --requester agent-11 --min-age "${{ github.event.inputs.min_age_minutes || '90' }}")
-          if [ -n "${{ github.event.inputs.consent_from }}" ]; then ARGS+=(--consent-from "${{ github.event.inputs.consent_from }}"); fi
-          if [ "${{ github.event.inputs.mode }}" = 'clean-own' ]; then
+          ARGS=(--root "$BASE" --requester agent-11 --min-age "$INPUT_MIN_AGE")
+          if [ -n "$INPUT_CONSENT_FROM" ]; then ARGS+=(--consent-from "$INPUT_CONSENT_FROM"); fi
+          if [ "$INPUT_MODE" = 'clean-own' ]; then
             ARGS+=(--apply --journal "$BASE/runs/cleanup-journal-${{ github.run_id }}.json")
           fi
           python3 tools/cleanup_guard.py "${ARGS[@]}"
