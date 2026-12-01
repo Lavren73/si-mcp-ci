@@ -684,5 +684,67 @@ class КореньИзАргумента(Фундамент):
         finally:
             guard.RUN_ROOT, guard.PROTECTED_ROOTS = root, protected
 
+
+class ВалидацияВозраста(Фундамент):
+    """№13, 01.12.2026, #1175: nan/inf/отрицательный min-age — fail closed.
+
+    Кто: №13. Когда: 01.12.2026.
+    Что: adversarial-тесты пробелов из аудита #1175: невалидный порог возраста
+    не должен обходить too-fresh (доказано: age < nan всегда False).
+    Почему: dlopen-подобных обходов хватало на удаление свежих папок.
+    Основание: наряд #1175, п.3 (тесты при подтверждённом пробеле).
+    """
+
+    def _главная(self, значение):
+        import contextlib
+        import io
+        буфер = io.StringIO()
+        with contextlib.redirect_stdout(буфер), contextlib.redirect_stderr(буфер):
+            return guard.main(['--root', str(self.root), '--min-age', значение])
+
+    def test_nan_отвергается_кодом_2(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self._главная('nan')
+        self.assertEqual(2, ctx.exception.code)
+
+    def test_inf_отвергается_кодом_2(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self._главная('inf')
+        self.assertEqual(2, ctx.exception.code)
+
+    def test_отрицательный_отвергается_кодом_2(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self._главная('-5')
+        self.assertEqual(2, ctx.exception.code)
+
+    def test_нечисловой_отвергается_кодом_2(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self._главная('abc')
+        self.assertEqual(2, ctx.exception.code)
+
+    def test_ноль_и_обычный_возраст_принимаются(self):
+        self.assertEqual(0, self._главная('0'))
+        self.assertEqual(0, self._главная('90'))
+
+    def test_decide_отказывает_на_невалидном_пороге(self):
+        """Библиотечный путь тоже fail closed, а не только CLI."""
+        d = self.папка_прогона(имя='43092000001-1',
+                               метка=('OWNER.txt', 'provisioned by agent 11'))
+        for порог in (float('nan'), float('inf'), -5.0, True, '90'):
+            можно, причина = guard.decide(str(d), now=self.now, min_age=порог,
+                                          root=str(self.root))
+            self.assertFalse(можно, 'порог %r обязан давать отказ' % (порог,))
+            self.assertEqual('invalid-min-age', причина)
+
+    def test_decide_по_умолчанию_держит_свежую_папку(self):
+        """Контроль: с валидным порогом свежесть по-прежнему защищает."""
+        d = self.папка_прогона(имя='43092000002-1',
+                               метка=('OWNER.txt', 'provisioned by agent 11'),
+                               возраст_минут=0)
+        можно, причина = guard.decide(str(d), now=self.now, min_age=90,
+                                      root=str(self.root))
+        self.assertFalse(можно)
+        self.assertEqual('too-fresh', причина)
+
 if __name__ == '__main__':
     unittest.main()

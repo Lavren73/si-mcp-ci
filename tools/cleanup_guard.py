@@ -17,6 +17,7 @@
 """
 import argparse
 import json
+import math
 import os
 import pathlib
 import re
@@ -292,6 +293,25 @@ def inside_run_root(path, root=None):
     return True, 'ok'
 
 
+# №13, 01.12.2026, #1175: возраст обязан быть конечным неотрицательным числом.
+# Кто: №13. Когда: 01.12.2026.
+# Что: --min-age принимает только конечноe >= 0; decide() отказывает
+# ('invalid-min-age') на nan/inf/отрицательных, а не пропускает мимо too-fresh.
+# Почему: доказано, что min_age=nan и min_age=-5 обходили проверку свежести
+# (age < nan всегда False) и открывали удаление свежих папок.
+# Основание: наряд #1175, п.2 (fail closed на невалидном возрасте).
+def минимальный_возраст(value):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            'invalid min-age %r (allowed: finite number >= 0)' % (value,))
+    if not math.isfinite(v) or v < 0:
+        raise argparse.ArgumentTypeError(
+            'invalid min-age %r (allowed: finite number >= 0)' % (value,))
+    return v
+
+
 def decide(path, requester=SELF, consent_from=None, now=None, min_age=MIN_AGE_MINUTES,
            root=None, claim_list=None, allow_list=None):
     """(можно_ли, причина) для одной папки. Причина - всегда проверяемый факт."""
@@ -300,6 +320,10 @@ def decide(path, requester=SELF, consent_from=None, now=None, min_age=MIN_AGE_MI
         CLAIM_LIST = claim_list
     if allow_list is not None:
         WHOLE_RUN_ALLOWLIST = allow_list
+    # Fail closed: невалидный порог возраста не даёт права удалять ничего.
+    if not isinstance(min_age, (int, float)) or isinstance(min_age, bool) \
+            or not math.isfinite(min_age) or min_age < 0:
+        return False, 'invalid-min-age'
     claimed_own = False
     raw = str(path)
     if protected(raw):
@@ -446,7 +470,7 @@ def main(argv=None):
                         help='от кого получено согласие (имя владельца папки, напр. agent-11). '
                              'Внимание: это утверждение вызывающего, а не аутентификация - '
                              'сторож не умеет проверить, что согласование действительно было')
-    parser.add_argument('--min-age', type=float, default=MIN_AGE_MINUTES)
+    parser.add_argument('--min-age', type=минимальный_возраст, default=MIN_AGE_MINUTES)
     parser.add_argument('--apply', action='store_true',
                         help='удалять; без флага - только отчёт')
     parser.add_argument('--journal', default='')
