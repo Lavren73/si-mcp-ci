@@ -23,6 +23,7 @@ class Фундамент(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.tmp.name)
         (self.root / 'runs').mkdir()
+        (self.root / 'locks').mkdir()
         (self.root / 'licensed-1cv8').mkdir()
         self._root, self._protected = guard.RUN_ROOT, guard.PROTECTED_ROOTS
         self._claims = guard.CLAIM_LIST
