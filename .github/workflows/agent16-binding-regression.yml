@@ -44,7 +44,7 @@ jobs:
           repository: Lavren73/SI-MCP
           ref: 033ae6531573af6a1665e3c8048481115d636025
           ssh-key: ${{ secrets.SI_MCP_DEPLOY_KEY }}
-          path: si16-src-${{ github.run_id }}
+          path: si16-src-${{ github.run_id }}-${{ github.run_attempt }}
           persist-credentials: false
       - name: Сохранить точные исходники в личной постоянной папке
         shell: bash
