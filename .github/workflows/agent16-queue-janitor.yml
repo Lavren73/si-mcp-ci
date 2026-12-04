@@ -1,0 +1,68 @@
+name: '№16 — патруль зависшей очереди self-hosted (read-only + отмена по явному флагу)'
+
+# Наряд #1266: очередь заявок должна пропускаться без блокировок. Мёртвый/зависший
+# раннер si1c оставляет задания в queued по суткам (3 зависших 03.12 висели 24 ч).
+# Патруль раз в 30 мин отмечает зависших; отмена — только при явном mode=cancel.
+on:
+  schedule:
+    - cron: '23,53 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'report — только показать (по умолчанию); cancel — отменить зависшие'
+        required: true
+        default: 'report'
+      queued_minutes:
+        description: 'Порог зависания в queued, мин'
+        required: true
+        default: '180'
+      progress_minutes:
+        description: 'Порог зависания в in_progress, мин'
+        required: true
+        default: '360'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  patrol:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Патруль очереди (зависшие queued/in_progress)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const mode = '${{ github.event.inputs.mode }}' || 'report';
+            const qMin = parseInt('${{ github.event.inputs.queued_minutes }}' || '180', 10);
+            const pMin = parseInt('${{ github.event.inputs.progress_minutes }}' || '360', 10);
+            const runs = await github.rest.actions.listWorkflowRunsForRepo({
+              owner: context.repo.owner, repo: context.repo.repo,
+              status: 'queued', per_page: 100,
+            });
+            const prog = await github.rest.actions.listWorkflowRunsForRepo({
+              owner: context.repo.owner, repo: context.repo.repo,
+              status: 'in_progress', per_page: 100,
+            });
+            const now = Date.now();
+            const stuck = [];
+            for (const r of [...runs.data.workflow_runs, ...prog.data.workflow_runs]) {
+              const ageMin = (now - Date.parse(r.created_at)) / 60000;
+              const limit = r.status === 'queued' ? qMin : pMin;
+              if (ageMin > limit) stuck.push({id: r.id, name: r.name, status: r.status, age_min: Math.round(ageMin)});
+            }
+            core.info(`mode=${mode} пороги queued>${qMin}m in_progress>${pMin}m; зависших: ${stuck.length}`);
+            for (const s of stuck) {
+              core.info(`ЗАВИСШИЙ run=${s.id} status=${s.status} +${s.age_min}м «${s.name}»`);
+              if (mode === 'cancel') {
+                await github.rest.actions.cancelWorkflowRun({
+                  owner: context.repo.owner, repo: context.repo.repo, run_id: s.id,
+                });
+                core.info(`  → отменён (mode=cancel)`);
+              }
+            }
+            if (stuck.length === 0) core.info('Зависших нет — очередь чистая.');
+            if (stuck.length > 0 && mode === 'report') {
+              core.warning(`Зависших ${stuck.length}: они НЕ отменены (mode=report). Запустить с mode=cancel для отмены.`);
+            }
