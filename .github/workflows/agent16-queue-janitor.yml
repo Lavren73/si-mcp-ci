@@ -4,6 +4,8 @@ name: '№16 — патруль зависшей очереди self-hosted (rea
 # раннер si1c оставляет задания в queued по суткам (3 зависших 03.12 висели 24 ч).
 # Патруль раз в 30 мин отмечает зависших; отмена — только при явном mode=cancel.
 on:
+  push:
+    branches: [16/1266-queue-janitor]
   schedule:
     - cron: '23,53 * * * *'
   workflow_dispatch:
