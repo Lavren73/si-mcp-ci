@@ -65,6 +65,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Кто: участник №16. Когда: 05.12.2026.
+      # Что: самопроверка сторожа «0 входов → ненулевой код выхода» до приватного чекаута.
+      # Почему: сторож — единственная линия обороны между «гейт проверил» и «гейт ничего не проверил»;
+      #      если он сам станет ложно-зелёным, класс К-05 вернётся в CI незаметно.
+      # Основание: issue #1294.
+      - name: Self-test the zero-input gate guard
+        if: matrix.check == 'text' || matrix.check == 'docs' || matrix.check == 'form-skd' || matrix.check == 'contract'
+        run: python3 -m unittest discover -s tools -p 'test_require_gate_output.py' -v
       - name: Checkout private SI-MCP at exact SHA using read-only deploy key
         uses: actions/checkout@v4
         with:
@@ -149,7 +157,16 @@ jobs:
           python source/tools/проверка-текста.py > "$RUNNER_TEMP/text.log" 2>&1
           rc=$?
           echo "TEXT_GATE_EXIT=$rc"
-          [ "$rc" -eq 0 ]
+          tail -3 "$RUNNER_TEMP/text.log"
+          # Кто: участник №16. Когда: 05.12.2026.
+          # Что: гейт обязан доказать, что проверил хотя бы один файл: «проверено файлов: N», N ≥ 1.
+          # Почему: на пустом дереве проверка-текста.py печатает «проверено файлов: 0» и «ИТОГ: чисто»
+          #      с кодом 0 — CI считал зелёным прогон, в котором не проверен ни один файл (класс К-05, #246).
+          # Основание: issue #1294 (инвентаризация гейтов и красные контроли на пустом входе).
+          python3 tools/require_gate_output.py --log "$RUNNER_TEMP/text.log" --kind text --label "text gate"
+          guard_rc=$?
+          echo "TEXT_GATE_GUARD_EXIT=$guard_rc"
+          [ "$rc" -eq 0 ] && [ "$guard_rc" -eq 0 ]
       - name: Gitleaks scan of private source history (redacted, no report upload)
         if: matrix.check == 'gitleaks'
         shell: bash
@@ -209,6 +226,15 @@ jobs:
           set +e
           python source/tools/проверка-длин-имен.py > "$RUNNER_TEMP/docs-hygiene.log" 2>&1
           hygiene_rc=$?
+          tail -3 "$RUNNER_TEMP/docs-hygiene.log"
+          # Кто: участник №16. Когда: 05.12.2026.
+          # Что: гейт обязан доказать, что проверять было что: строка «Н-01: …» есть И в каталоге
+          #      source/docs лежит хотя бы один файл.
+          # Почему: при пустом или отсутствующем docs/ скрипт не находит ни одного файла, но всё равно
+          #      печатает «Н-01: OK» и выходит с кодом 0 — CI считал зелёным прогон без единой проверки.
+          # Основание: issue #1294; эталон — «Ни одной проверки не выполнено — результат не засчитан».
+          python3 tools/require_gate_output.py --log "$RUNNER_TEMP/docs-hygiene.log" --kind docs-ok --files-in source/docs --label "docs hygiene"
+          hygiene_guard_rc=$?
           python - <<'PYZIP'
           from pathlib import Path
           from zipfile import ZIP_DEFLATED,ZipFile
@@ -220,8 +246,8 @@ jobs:
           unzip -l /tmp/si-mcp-docs.zip > "$RUNNER_TEMP/unzip-list.log" 2>&1
           zip_rc=$?
           if grep -q 'File name too long' "$RUNNER_TEMP/unzip-list.log"; then zip_rc=1; fi
-          echo "DOCS_HYGIENE_EXIT=$hygiene_rc ZIP_PATH_REGRESSION_EXIT=$zip_rc"
-          [ "$hygiene_rc" -eq 0 ] && [ "$zip_rc" -eq 0 ]
+          echo "DOCS_HYGIENE_EXIT=$hygiene_rc DOCS_HYGIENE_GUARD_EXIT=$hygiene_guard_rc ZIP_PATH_REGRESSION_EXIT=$zip_rc"
+          [ "$hygiene_rc" -eq 0 ] && [ "$hygiene_guard_rc" -eq 0 ] && [ "$zip_rc" -eq 0 ]
       - name: Form and SKD offline tools
         if: matrix.check == 'form-skd'
         shell: bash
@@ -231,7 +257,17 @@ jobs:
             python "source/$f" > "$RUNNER_TEMP/$(basename "$f").log" 2>&1
             rc=$?
             echo "${f##*/}_EXIT=$rc"
+            # Кто: участник №16. Когда: 05.12.2026.
+            # Что: гейт обязан доказать, что выполнил ≥1 проверку: строка «Результат: N passed», N ≥ 1.
+            # Почему: обнулённый гейт-файл завершается кодом 0 без единого вывода, а гейт с пустым
+            #      списком тестов печатает «Результат: 0 passed, 0 failed» и тоже выходит с кодом 0 —
+            #      CI считал зелёным прогон, где не выполнена ни одна проверка (класс К-05, #246).
+            # Основание: issue #1294.
+            python3 tools/require_gate_output.py --log "$RUNNER_TEMP/$(basename "$f").log" --kind passed --label "${f##*/}"
+            guard_rc=$?
+            echo "${f##*/}_GUARD_EXIT=$guard_rc"
             [ "$rc" -eq 0 ] || exit "$rc"
+            [ "$guard_rc" -eq 0 ] || exit "$guard_rc"
           done
       - name: Static BSL corpus validation
         if: matrix.check == 'bsl'
@@ -269,7 +305,15 @@ jobs:
           python3 -m pytest -q source/tests/mcp/test_mcp_contract.py > "$RUNNER_TEMP/mcp-contract-pytest.log" 2>&1
           echo "MCP_CONTRACT_PYTEST_EXIT=$?"
           tail -2 "$RUNNER_TEMP/mcp-contract-pytest.log"
-          [ "$rc" -eq 0 ]
+          # Кто: участник №16. Когда: 05.12.2026.
+          # Что: контрактный гейт обязан доказать, что выполнил ≥1 проверку: «Результат: N passed», N ≥ 1.
+          # Почему: обнулённый tests/mcp/test_mcp_contract.py завершается кодом 0 без вывода, и шаг
+          #      contract оставался зелёным, хотя контракт MCP не проверялся вовсе (класс К-05, #246).
+          # Основание: issue #1294.
+          python3 tools/require_gate_output.py --log "$RUNNER_TEMP/mcp-contract.log" --kind passed --label "mcp contract"
+          contract_guard_rc=$?
+          echo "MCP_CONTRACT_GUARD_EXIT=$contract_guard_rc"
+          [ "$rc" -eq 0 ] && [ "$contract_guard_rc" -eq 0 ]
       - name: PowerShell EDT-update unit test (mock-only, no EDT)
         if: matrix.check == 'powershell'
         shell: bash
