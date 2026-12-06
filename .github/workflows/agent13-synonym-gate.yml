@@ -6,8 +6,15 @@ name: '№13 — Гейт консистентности SYNONYMS↔катало
 #         SI-MCP на точном SHA: G1 висячие токены SYNONYMS, G2 структура
 #         словаря и согласованность с индексом, G3 покрытие инструментов
 #         каталога (имя+категория по базе, все поля — жёсткий пол).
+#         Производственный запуск (workflow_dispatch/workflow_call) — один
+#         job на точном SHA, fail-closed. Правка файлов гейта в PR запускает
+#         самопроверку: 4 матричные ноги с ожидаемым исходом (чистая голова
+#         final — зелёная; инъекции dangling/uncovered/corrupt — гейт обязан
+#         упасть, и нога зелёная только если он упал).
 # Почему: наряд #1297: расхождения между SYNONYMS и каталогом инструментов
 #         не видны ни в тестах, ни в логах — поиск молча возвращает не то.
+#         Диспатч workflow, которого нет на default branch, невозможен (404),
+#         поэтому приёмка до мержа идёт ногой pull_request.
 # Основание: issue SI-MCP#1297 (наряд, этап:наряд, исполнитель:13).
 #
 # Инъекции (вход inject) — самопроверка гейта: правят только состояние в
@@ -38,19 +45,25 @@ on:
         required: false
         default: 'none'
         type: string
+  pull_request:
+    paths:
+      - '.github/workflows/agent13-synonym-gate.yml'
+      - 'tools/synonym_catalog_gate.py'
+      - 'tools/synonym_catalog_baseline.json'
+      - 'tools/test_synonym_catalog_gate.py'
 
 permissions:
   contents: read
 
-concurrency:
-  group: si-mcp-syn-gate-${{ inputs.sha }}-${{ inputs.inject || 'none' }}-${{ github.actor }}
-  cancel-in-progress: true
-
 jobs:
   gate:
     name: 'Гейт SYNONYMS↔каталог'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: si-mcp-syn-gate-${{ inputs.sha }}-${{ inputs.inject || 'none' }}-${{ github.actor }}
+      cancel-in-progress: true
     env:
       TARGET_SHA: ${{ inputs.sha }}
       INJECT: ${{ inputs.inject || 'none' }}
@@ -92,3 +105,64 @@ jobs:
           rc=$?
           echo "SYN_GATE_EXIT=$rc"
           exit $rc
+
+  demo:
+    name: 'Самопроверка: inject=${{ matrix.inject }} (ожидание exit ${{ matrix.expect }})'
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - inject: none
+            expect: 0
+          - inject: dangling
+            expect: 1
+          - inject: uncovered
+            expect: 1
+          - inject: corrupt
+            expect: 1
+    concurrency:
+      group: si-mcp-syn-gate-demo-${{ github.run_id }}-${{ matrix.inject }}
+      cancel-in-progress: true
+    env:
+      INJECT: ${{ matrix.inject }}
+      EXPECT: ${{ matrix.expect }}
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    steps:
+      - name: Checkout public workflow wrapper
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checkout private SI-MCP at head of final using read-only deploy key
+        uses: actions/checkout@v4
+        with:
+          repository: Lavren73/SI-MCP
+          ref: final
+          ssh-key: ${{ secrets.SI_MCP_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: source
+      - name: Record checked-out source
+        shell: bash
+        run: |
+          actual=$(git -C source rev-parse HEAD)
+          echo "SOURCE_SHA=$actual"
+          [[ "$actual" =~ ^[0-9a-f]{40}$ ]] || { echo 'Checked-out HEAD is not a sha'; exit 2; }
+      - name: Run gate with expected outcome
+        shell: bash
+        run: |
+          set +e
+          python3 tools/synonym_catalog_gate.py \
+            --source source \
+            --baseline tools/synonym_catalog_baseline.json \
+            --inject "$INJECT"
+          rc=$?
+          echo "SYN_GATE_EXIT=$rc EXPECT=$EXPECT"
+          if [ "$rc" -ne "$EXPECT" ]; then
+            echo "Ожидался exit $EXPECT, получен $rc"
+            exit 1
+          fi
+          echo "DEMO_VERDICT=ok"
