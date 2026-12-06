@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "reference": {
+    "sha": "ee53e3e7a1b59668f475ee83257ecb983e6ef7f5",
+    "date": "2026-12-05",
+    "note": "Допустимые отклонения, зафиксированные на этой голове final. Отпечатки — sha256 от utf-8 строки (токен значения SYNONYMS как записан в словаре; имя инструмента каталога). Счётчики справочные; вердикт считается по множествам отпечатков. Новое отклонение = красный; устранение старого = зелёный."
+  },
+  "items": {
+    "dead_value_tokens": [
+      "d9b2fe68b6c253e250b14667fe79d988b4d2ac568f7fd62357330b906c30a49d",
+      "5363303936b0117594a93ddd2e18bc4aa959195dd8fc54146b6096831381b96a",
+      "bbccb9c002d5ed5994789fd8d38a8af3825f7691e10c44cac9b07dc54b15c2ee",
+      "385cfdbc00ec32031699460779c15099b2bba3cad0e440fffb08e10df0acb9e1",
+      "6cbf83e080936a8f15fc9acf8777b21dd8ed68c88be41e29f33ed5b5e1adbe52"
+    ],
+    "uncovered_tools_name_category": [
+      "b79c0042cc1a8eea7d237cfa6b07e0a26bb03a39d62857642f5a16d96a70014e",
+      "3585e5216671fd74deb86a4c77197781ed686ea52e2d31b245d2d70eefa99a18",
+      "9a881b9b9f23849475296a8cd768ea1965bc3152df7118e60c145975af6aa58a",
+      "b72b06dc51fd9cf81b4f972354db956f60511631d6d7d13d023c016f836c6358"
+    ],
+    "uncovered_tools_all_fields": []
+  },
+  "counts": {
+    "dead_value_tokens": 5,
+    "uncovered_tools_name_category": 4,
+    "uncovered_tools_all_fields": 0
+  }
+}
