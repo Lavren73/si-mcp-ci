@@ -65,6 +65,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Кто: участник №16. Когда: 06.12.2026.
+      # Что: самопроверка репортера имён упавших client-тестов до приватного чекаута.
+      # Почему: репортер — единственный способ узнать, КАКОЙ тест покраснел, не повторяя
+      #      весь набор локально; если он сам сломается, красный гейт снова станет безымянным.
+      # Основание: issue #1308.
+      - name: Self-test the client failed-tests reporter
+        if: matrix.check == 'client'
+        run: python3 -m unittest discover -s tools -p 'test_client_failed_tests.py' -v
       - name: Checkout private SI-MCP at exact SHA using read-only deploy key
         uses: actions/checkout@v4
         with:
@@ -140,7 +148,17 @@ jobs:
             subtest_rc=$?
             echo "SUBTEST_CHECK_EXIT=$subtest_rc"
           fi
-          [ "$build_rc" -eq 0 ] && [ "$test_rc" -eq 0 ] && [ "$subtest_rc" -eq 0 ]
+          # Кто: участник №16. Когда: 06.12.2026.
+          # Что: красный client-гейт печатает ИМЕНА упавших тестов — идентификатор теста
+          #      и класс исключения; без текста утверждений, исходников и приватных путей.
+          # Почему: на красном прогоне 47553466598 (job 145778180395) лог pytest ушёл в
+          #      $RUNNER_TEMP и не печатался: в логе осталось только «2 failed, 1483 passed»
+          #      без единого имени, и разбор требовал локального повтора набора на exact SHA.
+          # Основание: issue #1308.
+          failed_tests_rc=0
+          python3 tools/client_failed_tests.py "$RUNNER_TEMP/client-tests.log" || failed_tests_rc=$?
+          echo "CLIENT_FAILED_TESTS_EXIT=$failed_tests_rc"
+          [ "$build_rc" -eq 0 ] && [ "$test_rc" -eq 0 ] && [ "$subtest_rc" -eq 0 ] && [ "$failed_tests_rc" -eq 0 ]
       - name: Clean text gate
         if: matrix.check == 'text'
         shell: bash
