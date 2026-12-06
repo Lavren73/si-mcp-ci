@@ -278,6 +278,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--source", required=True, help="корень чекаута SI-MCP (точный SHA)")
     parser.add_argument("--baseline", default=None, help="json с sha256-отпечатками отклонений")
     parser.add_argument("--inject", default="none", choices=INJECT_MODES)
+    parser.add_argument("--source-sha", default="", help="SHA чекаута для строки SOURCE_SHA в логе")
     parser.add_argument("--report-json", default=None, help="полный отчёт с именами (только для приватного разбора)")
     args = parser.parse_args(argv)
 
@@ -295,7 +296,7 @@ def main(argv: list[str]) -> int:
         print("SYN_GATE_EXIT=2")
         return 2
 
-    print(render_log(result))
+    print(render_log(result, source_sha=args.source_sha))
     if args.report_json:
         pathlib.Path(args.report_json).write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -101,7 +101,8 @@ jobs:
           python3 tools/synonym_catalog_gate.py \
             --source source \
             --baseline tools/synonym_catalog_baseline.json \
-            --inject "$INJECT"
+            --inject "$INJECT" \
+            --source-sha "$TARGET_SHA"
           rc=$?
           echo "SYN_GATE_EXIT=$rc"
           exit $rc
@@ -158,7 +159,8 @@ jobs:
           python3 tools/synonym_catalog_gate.py \
             --source source \
             --baseline tools/synonym_catalog_baseline.json \
-            --inject "$INJECT"
+            --inject "$INJECT" \
+            --source-sha "$(git -C source rev-parse HEAD)"
           rc=$?
           echo "SYN_GATE_EXIT=$rc EXPECT=$EXPECT"
           if [ "$rc" -ne "$EXPECT" ]; then
