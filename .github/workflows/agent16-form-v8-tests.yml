@@ -120,6 +120,9 @@ jobs:
       - name: '6. Известные дефекты: должны оставаться красными'
         shell: bash
         run: |
+          # раннер запускает шаг с `bash -e`, поэтому `-e` снимаем явно:
+          # здесь падение pytest — ожидаемый результат, а не ошибка шага.
+          set +e
           set -uo pipefail
           cd "$GITHUB_WORKSPACE/tools/form-v8"
           CANON="$RUNNER_TEMP/src/$CANON_PATH"
@@ -205,6 +208,9 @@ jobs:
       - name: '5. Уровни на живой странице: известные дефекты должны оставаться красными'
         shell: bash
         run: |
+          # раннер запускает шаг с `bash -e`, поэтому `-e` снимаем явно:
+          # здесь падение pytest — ожидаемый результат, а не ошибка шага.
+          set +e
           set -uo pipefail
           cd "$GITHUB_WORKSPACE/tools/form-v8"
           python3 -m pytest tests_levels_matrix.py -v -p no:cacheprovider \
