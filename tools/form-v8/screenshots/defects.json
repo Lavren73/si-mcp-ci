@@ -1,0 +1,71 @@
+[
+ {
+  "tag": "all",
+  "rendered": "/tmp/audit/v8live/render-all.html",
+  "chain_duplicated_id": 2,
+  "chain_text": "разрешено 165 − запреты 0 − уровень 165 = доступно 0 сходится",
+  "rows_layer_three": 0,
+  "rows_layer_one": 165,
+  "numbers": {
+   "allowed": 165,
+   "forbidden": 0,
+   "level": 165,
+   "available": 0,
+   "raw": "разрешено 165 − запреты 0 − уровень 165 = доступно 0 сходится"
+  },
+  "model": {
+   "allowed": 165,
+   "forbidden": 0,
+   "closed_by_level": 0,
+   "available": 165,
+   "served_count": 165
+  },
+  "matches_model": false
+ },
+ {
+  "tag": "safe",
+  "rendered": "/tmp/audit/v8live/render-safe.html",
+  "chain_duplicated_id": 2,
+  "chain_text": "разрешено 165 − запреты 0 − уровень 32 = доступно 133 сходится",
+  "rows_layer_three": 133,
+  "rows_layer_one": 165,
+  "numbers": {
+   "allowed": 165,
+   "forbidden": 0,
+   "level": 32,
+   "available": 133,
+   "raw": "разрешено 165 − запреты 0 − уровень 32 = доступно 133 сходится"
+  },
+  "model": {
+   "allowed": 165,
+   "forbidden": 0,
+   "closed_by_level": 32,
+   "available": 133,
+   "served_count": 133
+  },
+  "matches_model": true
+ },
+ {
+  "tag": "readOnly",
+  "rendered": "/tmp/audit/v8live/render-readOnly.html",
+  "chain_duplicated_id": 2,
+  "chain_text": "разрешено 165 − запреты 0 − уровень 0 = доступно 165 сходится",
+  "rows_layer_three": 165,
+  "rows_layer_one": 165,
+  "numbers": {
+   "allowed": 165,
+   "forbidden": 0,
+   "level": 0,
+   "available": 165,
+   "raw": "разрешено 165 − запреты 0 − уровень 0 = доступно 165 сходится"
+  },
+  "model": {
+   "allowed": 165,
+   "forbidden": 0,
+   "closed_by_level": 86,
+   "available": 79,
+   "served_count": 79
+  },
+  "matches_model": false
+ }
+]
