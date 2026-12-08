@@ -73,7 +73,8 @@ def test_level_all_shows_what_the_server_serves(browser, work_dir):
     assert page["live"]["served"] == model["served_count"], page["raw"]
 
 
-@pytest.mark.known_defect
+# known_defect снят 08.12: D2 закрыт фиксами переноса b5c23a8 (engineKey) и 48920221
+# (engineLevel в мосту) — страница показывает 79, как сервер.
 def test_level_read_only_shows_what_the_server_serves(browser, work_dir):
     """Уровень READ_ONLY: страница обязана показывать 79, а не 165."""
     model = read_model(work_dir, "readOnly")
@@ -86,7 +87,7 @@ def test_level_read_only_shows_what_the_server_serves(browser, work_dir):
     assert page["live"]["served"] == model["served_count"], page["raw"]
 
 
-@pytest.mark.known_defect
+# known_defect снят 08.12: D2 закрыт — seed отдаёт движку ключ 'ro' (b5c23a8/48920221).
 def test_seed_level_key_matches_the_engine(browser, work_dir):
     """Ключ уровня в seed — тот, который читает движок макета ('ro', а не 'readOnly')."""
     rendered = (work_dir / "render-readOnly.html").read_text(encoding="utf-8")
