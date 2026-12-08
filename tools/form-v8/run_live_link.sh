@@ -35,6 +35,9 @@ cp "$HERE/harness/si/edt/mcp/server/settings/FormRenderHarness.java" \
    "$WORK/src/si/edt/mcp/server/settings/FormRenderHarness.java"
 cp "$HERE/harness/org_osgi_stub/Bundle.java" "$WORK/src/org/osgi/framework/Bundle.java"
 cp "$HERE/harness/org_osgi_stub/FrameworkUtil.java" "$WORK/src/org/osgi/framework/FrameworkUtil.java"
+cp "$HERE/harness/org_osgi_stub/Version.java" "$WORK/src/org/osgi/framework/Version.java"
+mkdir -p "$WORK/src/org/eclipse/core/runtime"
+cp "$HERE/harness/org_osgi_stub/Platform.java" "$WORK/src/org/eclipse/core/runtime/Platform.java"
 git -C "$REPO" show "$CANON_BRANCH:docs/макеты/форма-сервера-v8-2026-12-06.html" \
   > "$WORK/res/form-v8/form-v8.html"
 git -C "$REPO" rev-parse "$BRANCH" | tee "$WORK/logs/head_sha.txt"
@@ -50,6 +53,8 @@ javac -encoding UTF-8 -d "$WORK/out" \
   "$WORK/src/si/edt/mcp/server/settings/ServerFormV8Page.java" \
   "$WORK/src/org/osgi/framework/Bundle.java" \
   "$WORK/src/org/osgi/framework/FrameworkUtil.java" \
+  "$WORK/src/org/osgi/framework/Version.java" \
+  "$WORK/src/org/eclipse/core/runtime/Platform.java" \
   "$WORK/src/si/edt/mcp/server/settings/FormRenderHarness.java"
 echo "BUILD_OK"
 

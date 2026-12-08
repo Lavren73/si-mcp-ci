@@ -4,4 +4,6 @@ package org.osgi.framework;
 public interface Bundle
 {
     java.net.URL getEntry(String path);
+    java.util.Map<String, String> getHeaders();
+    Version getVersion();
 }
