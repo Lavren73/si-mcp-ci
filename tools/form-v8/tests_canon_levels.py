@@ -21,10 +21,14 @@ CHAIN = "div.band-eq#chain"
 
 @pytest.fixture(scope="session")
 def canon_url(request) -> str:
+    """Адрес макета: файлом или через стенд — документ байт-в-байт один и тот же."""
     path = request.config.getoption("--file")
-    if not path:
-        pytest.skip("проверка канона требует --file")
-    return pathlib.Path(path).resolve().as_uri()
+    if path:
+        return pathlib.Path(path).resolve().as_uri()
+    base = request.config.getoption("--base-url")
+    if not base:
+        pytest.skip("не задан ни --base-url, ни --file")
+    return base.rstrip("/") + "/"
 
 
 @pytest.fixture()

@@ -47,14 +47,19 @@ jobs:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
     steps:
-      - name: 0. Проверить входной SHA
+      - name: '0. Забрать стенд и тесты из этого репозитория'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: '1. Проверить входной SHA'
         shell: bash
         run: |
           set -euo pipefail
           [[ "$CANON_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo '::error::Неверный SHA'; exit 2; }
           echo "CANON_SHA=$CANON_SHA"
 
-      - name: 1. Приватный исходник SI-MCP на точном SHA (deploy key)
+      - name: '2. Приватный исходник SI-MCP на точном SHA (deploy key)'
         shell: bash
         env:
           DEPLOY_KEY: ${{ secrets.SI_MCP_DEPLOY_KEY }}
@@ -71,7 +76,7 @@ jobs:
           HEAD_SHA=$(git rev-parse HEAD); echo "SOURCE_SHA=$HEAD_SHA"
           test "$HEAD_SHA" = "$CANON_SHA" || { echo '::error::SHA MISMATCH'; exit 1; }
 
-      - name: 2. Сверить макет с эталоном (канон не правится)
+      - name: '3. Сверить макет с эталоном (канон не правится)'
         shell: bash
         run: |
           set -euo pipefail
@@ -83,7 +88,7 @@ jobs:
           test "$(sha256sum "$F" | cut -d' ' -f1)" = "$CANON_SHA256" || {
             echo '::error::Макет изменён относительно канона'; exit 1; }
 
-      - name: '3. Окружение: Python, Playwright, Chromium'
+      - name: '4. Окружение: Python, Playwright, Chromium'
         shell: bash
         run: |
           set -euo pipefail
@@ -93,7 +98,7 @@ jobs:
           python3 -m playwright install --with-deps chromium
           python3 -m playwright --version
 
-      - name: '4. Гейт: тесты без известных дефектов (должны быть зелёными)'
+      - name: '5. Гейт: тесты без известных дефектов (должны быть зелёными)'
         shell: bash
         run: |
           set -euo pipefail
@@ -109,10 +114,10 @@ jobs:
             sleep 1
           done
           curl -sf http://127.0.0.1:8931/health > /dev/null || { echo '::error::стенд не поднялся'; exit 1; }
-          python3 -m pytest tests_form_v8.py tests_delivery.py \
+          python3 -m pytest tests_form_v8.py tests_delivery.py tests_canon_levels.py \
             -v -p no:cacheprovider -m "not known_defect" --base-url http://127.0.0.1:8931
 
-      - name: '5. Известные дефекты: должны оставаться красными'
+      - name: '6. Известные дефекты: должны оставаться красными'
         shell: bash
         run: |
           set -uo pipefail
@@ -127,14 +132,13 @@ jobs:
           fi
           echo "KNOWN_DEFECT_STILL_REPRODUCIBLE=да (exit=$rc)"
 
-      - name: 6. Артефакты прогона
+      - name: '7. Артефакты прогона'
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/artifacts"
-          cd "$RUNNER_TEMP/src"
-          cp "$CANON_PATH" "$RUNNER_TEMP/artifacts/form-v8-canon.html"
+          cp "$RUNNER_TEMP/src/$CANON_PATH" "$RUNNER_TEMP/artifacts/form-v8-canon.html"
           echo "CANON_SHA=$CANON_SHA" > "$RUNNER_TEMP/artifacts/meta.txt"
           sha256sum "$RUNNER_TEMP/artifacts/form-v8-canon.html" >> "$RUNNER_TEMP/artifacts/meta.txt"
 
@@ -147,14 +151,19 @@ jobs:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
     steps:
-      - name: 0. Проверить входной SHA
+      - name: '0. Забрать стенд и тесты из этого репозитория'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: '1. Проверить входной SHA'
         shell: bash
         run: |
           set -euo pipefail
           [[ "$PRODUCT_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo '::error::Неверный SHA'; exit 2; }
           echo "PRODUCT_SHA=$PRODUCT_SHA"
 
-      - name: 1. Приватный исходник SI-MCP на точном SHA (deploy key)
+      - name: '2. Приватный исходник SI-MCP на точном SHA (deploy key)'
         shell: bash
         env:
           DEPLOY_KEY: ${{ secrets.SI_MCP_DEPLOY_KEY }}
@@ -171,7 +180,7 @@ jobs:
           HEAD_SHA=$(git rev-parse HEAD); echo "SOURCE_SHA=$HEAD_SHA"
           test "$HEAD_SHA" = "$PRODUCT_SHA" || { echo '::error::SHA MISMATCH'; exit 1; }
 
-      - name: '2. Окружение: Java, Python, Playwright, Chromium'
+      - name: '3. Окружение: Java, Python, Playwright, Chromium'
         shell: bash
         run: |
           set -euo pipefail
@@ -181,25 +190,25 @@ jobs:
           python3 -m pip install --quiet pytest playwright
           python3 -m playwright install --with-deps chromium
 
-      - name: 3. Собрать продуктовые классы и отрендерить живые страницы
+      - name: '4. Собрать продуктовые классы и отрендерить живые страницы'
         shell: bash
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/tools/form-v8"
-          WORK="$RUNNER_TEMP/v8live"
-          export WORK REPO="$RUNNER_TEMP/src"
+          export WORK="$RUNNER_TEMP/v8live"
+          export REPO="$RUNNER_TEMP/src"
           export BRANCH="origin/issue-1358-server-form-v8"
           export CANON_BRANCH="origin/forms/server-form-v8-20261206"
           export MAIN_LEVEL=safe LEVELS="all safe readOnly" VICTIM=get_edt_version MCP_PORT=12271
           bash run_live_link.sh
 
-      - name: '4. Уровни на живой странице: известные дефекты должны оставаться красными'
+      - name: '5. Уровни на живой странице: известные дефекты должны оставаться красными'
         shell: bash
         run: |
           set -uo pipefail
           cd "$GITHUB_WORKSPACE/tools/form-v8"
-          WORK="$RUNNER_TEMP/v8live"
-          python3 -m pytest tests_levels_matrix.py -v -p no:cacheprovider --work-dir="$WORK"
+          python3 -m pytest tests_levels_matrix.py -v -p no:cacheprovider \
+            --work-dir="$RUNNER_TEMP/v8live"
           rc=$?
           if [ "$rc" -eq 0 ]; then
             echo '::error::Дефекты уровней перестали воспроизводиться — снимите маркеры known_defect'
@@ -207,7 +216,7 @@ jobs:
           fi
           echo "LEVEL_DEFECTS_STILL_REPRODUCIBLE=да (exit=$rc)"
 
-      - name: '5. Артефакты: числа модели и снимки дефектов'
+      - name: '6. Артефакты: числа модели и снимки дефектов'
         if: always()
         shell: bash
         run: |
