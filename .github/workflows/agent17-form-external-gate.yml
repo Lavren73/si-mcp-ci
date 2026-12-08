@@ -9,6 +9,11 @@ name: '№17 — гейт формы: внешние ссылки и http:// (т
 # Основание: issue #1380; политика «никаких внешних зависимостей» (#123, #1309).
 # Публичный репозиторий: артефакты не грузим, печатаем только пути, номера строк и схемы.
 on:
+  # PR-триггер добавлен, чтобы гейт можно было прогнать на тестовой ветке до мержа:
+  # workflow с одними workflow_dispatch/workflow_call не регистрируется для dispatch
+  # на не-default ветке (проверено 07.12.2026 — прогон не появился за 2 минуты ожидания).
+  pull_request:
+    paths: ['.github/workflows/agent17-form-external-gate.yml']
   workflow_dispatch:
     inputs:
       sha:
@@ -40,8 +45,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      TARGET_SHA: ${{ inputs.sha }}
-      FILES: ${{ inputs.files }}
+      TARGET_SHA: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
+      FILES: ${{ inputs.files || 'docs/макеты/форма-сервера-v8-2026-12-06.html' }}
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
     steps:
@@ -84,7 +89,7 @@ jobs:
           echo "RED_CONTROL_EXIT=$red_rc (ожидается 1)"
           test "$red_rc" -eq 1 || { echo 'ГЕЙТ НЕ КРАСНЫЙ — правило ничего не ловит'; exit 1; }
 
-      - name: 3. Гейт по файлам формы
+      - name: '3. Гейт по файлам формы (фактическое состояние головы)'
         shell: bash
         run: |
           set +e
@@ -94,4 +99,21 @@ jobs:
           rc=$?
           sed 's/^/  /' "$RUNNER_TEMP/gate.log"
           echo "FORM_EXTERNAL_EXIT=$rc"
+          [ "$rc" -eq 0 ]
+
+      - name: '4. Зелёный контроль — тот же файл без внешних ссылок'
+        shell: bash
+        run: |
+          # Доказываем, что гейт умеет быть зелёным на реальном большом файле, а не только
+          # на коротком образце: берём файл формы и заменяем единственный внешний адрес
+          # на относительный путь. Если и после этого находки есть — правило слишком шумное.
+          set +e
+          cd "$RUNNER_TEMP/src"
+          mkdir -p "$RUNNER_TEMP/clean"
+          F=$(echo $FILES | awk '{print $1}')
+          sed "s#https://si-edt.example/update#/update-site#" "$F" > "$RUNNER_TEMP/clean/form-clean.html"
+          python3 tools/check-form-external.py "$RUNNER_TEMP/clean/form-clean.html" > "$RUNNER_TEMP/clean.log" 2>&1
+          rc=$?
+          sed 's/^/  /' "$RUNNER_TEMP/clean.log"
+          echo "CLEAN_CONTROL_EXIT=$rc (ожидается 0)"
           [ "$rc" -eq 0 ]
