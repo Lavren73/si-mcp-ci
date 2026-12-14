@@ -117,6 +117,32 @@ jobs:
           echo "SKIP_AFTER:"; grep -a "SKIPPED" /tmp/pytest_after.log | sed -E 's/\[[0-9]+%\]//' | head -30
           git checkout -- tests/ && echo "РАБОЧИЙ_КАТАЛОГ_ВОЗВРАЩЁН"
 
+      - name: '4.5. Целевые тесты #128: вхождение в набор и целевые счётчики'
+        if: always()
+        working-directory: ${{ runner.temp }}/src/client
+        run: |
+          set +e
+          python3 -m pytest tests --collect-only -q > /tmp/collect.log 2>&1
+          COLLECT_CODE=$?
+          echo "COLLECT_EXIT=$COLLECT_CODE"
+          echo "COLLECT_TOTAL=$(grep -c '::' /tmp/collect.log)"
+          for t in test_delivery_layout_zd20 test_installer_safety test_installer test_installer_include_615 test_installer_logic_559 test_installer_site_embedded test_live_delivery_check; do
+            n=$(grep -c "$t" /tmp/collect.log)
+            echo "IN_SET $t=$n"
+          done
+          python3 -m pytest tests/test_delivery_layout_zd20.py tests/test_installer_safety.py tests/test_installer.py tests/test_installer_include_615.py tests/test_installer_logic_559.py tests/test_installer_site_embedded.py -q > /tmp/pytest_targets.log 2>&1
+          TARGET_CODE=$?
+          echo "TARGETS_EXIT=$TARGET_CODE"
+          grep -aE "passed|failed|error" /tmp/pytest_targets.log | tail -1
+          DL=$(grep -c 'test_delivery_layout_zd20' /tmp/collect.log)
+          SS=$(grep -c 'test_installer_safety' /tmp/collect.log)
+          if [ "$DL" -gt 0 ] && [ "$SS" -gt 0 ]; then
+            echo 'TARGET_VERDICT=IN_SET'
+          else
+            echo 'TARGET_VERDICT=MISSING'
+            exit 1
+          fi
+
       - name: 5. Итог и мерка subTest-покрытия
         if: always()
         run: |
