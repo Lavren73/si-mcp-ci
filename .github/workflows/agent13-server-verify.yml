@@ -41,6 +41,7 @@ jobs:
     outputs:
       jar_path: ${{ steps.jar.outputs.jar_path }}
       counts: ${{ steps.counts.outputs.counts }}
+      seen: ${{ steps.jar.outputs.seen }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -194,28 +195,47 @@ jobs:
           while IFS= read -r -d '' a; do ARGV+=("$a"); done < <(printf '%s\0' "$STOZOR" "$RUNNER_TEMP/mvn.log" "$ETALON")
           python3 "$GITHUB_WORKSPACE/tools/watchdog_verdict.py" "${ARGV[@]}"
 
-      - name: '8.5a. Поиск plugin jar'
+      - name: '8.5a. Поиск plugin jar (по Bundle-SymbolicName)'
         id: jar
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/src"
-          JAR=""
-          for cand in server/bundles/si.edt.mcp.server/target/si.edt.mcp.server_*.jar; do
-            [ -f "$cand" ] || continue
-            case "$cand" in *-sources*|*-javadoc*) continue;; esac
-            JAR="$cand"; break
-          done
-          if [ -z "$JAR" ]; then
-            ALLJAR=$(find server -path '*/target/*' -name '*.jar' | head -10 | tr '\n' ',' || true)
-            echo "seen=$ALLJAR" >> "$GITHUB_OUTPUT"
-            echo "JAR_SEEN=$ALLJAR"
-            echo 'JAR_PATH=НЕТ_ФАЙЛА'
-            exit 1
-          fi
-          echo "jar_path=$JAR" >> "$GITHUB_OUTPUT"
-          echo "JAR_NAME=$(basename "$JAR")"
+          python3 - <<'PY'
+          import os, re, zipfile
+          found, seen = '', []
+          for root, _dirs, files in os.walk('server'):
+              if not root.endswith('target'):
+                  continue
+              for name in sorted(files):
+                  if not name.endswith('.jar') or '-sources' in name or '-javadoc' in name:
+                      continue
+                  path = os.path.join(root, name)
+                  seen.append(path)
+                  if found:
+                      continue
+                  try:
+                      with zipfile.ZipFile(path) as jar:
+                          try:
+                              mf = jar.read('META-INF/MANIFEST.MF').decode('utf-8', 'replace')
+                          except KeyError:
+                              continue
+                      mf2 = re.sub(r'\r?\n ', '', mf)
+                      if re.search(r'^Bundle-SymbolicName:\s*si\.edt\.mcp\.server', mf2, re.MULTILINE):
+                          found = path
+                  except zipfile.BadZipFile:
+                      continue
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('jar_path=' + found + '\n')
+              out.write('seen=' + ','.join(seen[:12]) + '\n')
+          print('JAR_SEEN=' + ','.join(seen[:12]))
+          if found:
+              print('JAR_NAME=' + os.path.basename(found))
+          else:
+              print('JAR_PATH=НЕТ_ФАЙЛА')
+              raise SystemExit(1)
+          PY
 
       - name: '8.5b. Подсчёт состава jar (эталон 229)'
         id: counts
