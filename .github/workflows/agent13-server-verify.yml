@@ -39,7 +39,8 @@ jobs:
   verify:
     name: mvn verify на hosted
     outputs:
-      report: ${{ steps.verdict.outputs.report }}
+      jar_path: ${{ steps.jar.outputs.jar_path }}
+      counts: ${{ steps.counts.outputs.counts }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -193,16 +194,13 @@ jobs:
           while IFS= read -r -d '' a; do ARGV+=("$a"); done < <(printf '%s\0' "$STOZOR" "$RUNNER_TEMP/mvn.log" "$ETALON")
           python3 "$GITHUB_WORKSPACE/tools/watchdog_verdict.py" "${ARGV[@]}"
 
-      - name: '8.5. Состав plugin jar: SnakeYAML fail-closed и мутация'
-        id: verdict
+      - name: '8.5a. Поиск plugin jar'
+        id: jar
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/src"
-          # Вывод — только счётчики и вердикты (без логов/содержимого): наряд #1170.
-          # Диагностика уходит и в job outputs (steps.verdict.outputs.report).
-          rep="BEGIN"
           JAR=""
           for cand in server/bundles/si.edt.mcp.server/target/si.edt.mcp.server_*.jar; do
             [ -f "$cand" ] || continue
@@ -211,20 +209,25 @@ jobs:
           done
           if [ -z "$JAR" ]; then
             ALLJAR=$(find server -path '*/target/*' -name '*.jar' | head -10 | tr '\n' ',' || true)
-            rep="JAR=NOT_FOUND; seen=$ALLJAR"
-            echo "JAR_PATH=НЕТ_ФАЙЛА"
+            echo "seen=$ALLJAR" >> "$GITHUB_OUTPUT"
             echo "JAR_SEEN=$ALLJAR"
-            echo "report=$rep" >> "$GITHUB_OUTPUT"
-            echo 'SNAKE_VERDICT=NO_JAR'
+            echo 'JAR_PATH=НЕТ_ФАЙЛА'
             exit 1
           fi
+          echo "jar_path=$JAR" >> "$GITHUB_OUTPUT"
           echo "JAR_NAME=$(basename "$JAR")"
-          set +e
-          python3 tools/проверка-snakeyaml-2.py --jar "$JAR"
-          MAIN_CODE=$?
-          set -e
-          COUNTS=$(python3 - "$JAR" <<'PY'
-          import sys, zipfile, re
+
+      - name: '8.5b. Подсчёт состава jar (эталон 229)'
+        id: counts
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/src"
+          JAR="${{ steps.jar.outputs.jar_path }}"
+          test -n "$JAR" || { echo 'NO_JAR_PATH'; exit 1; }
+          python3 - "$JAR" <<'PY'
+          import sys, zipfile, re, os
           jar = zipfile.ZipFile(sys.argv[1])
           names = jar.namelist()
           classes = [n for n in names if n.startswith('org/yaml/') and n.endswith('.class')]
@@ -233,11 +236,34 @@ jobs:
           mf = re.sub(r'\r?\n ', '', mf)
           bsn = bool(re.search(r'^Bundle-SymbolicName:\s*si\.edt\.mcp\.server', mf, re.MULTILINE))
           bcp = bool(re.search(r'^Bundle-ClassPath:.*lib/snakeyaml-2\.2\.jar', mf, re.MULTILINE))
-          print(f'ORG_YAML_CLASSES={len(classes)} REPRESENTER={("OK" if rep else "NO")} BSN={("OK" if bsn else "NO")} BCL={("OK" if bcp else "NO")}')
+          line = f'ORG_YAML_CLASSES={len(classes)} REPRESENTER={("OK" if rep else "NO")} BSN={("OK" if bsn else "NO")} BCL={("OK" if bcp else "NO")}'
+          print(line)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('counts=' + line + '\n')
+          if not (len(classes) == 229 and rep and bsn and bcp):
+              raise SystemExit(1)
           PY
-          )
-          echo "$COUNTS"
-          # Самопроверка сторожа: мутация отсутствующего класса обязана дать красный.
+
+      - name: '8.5c. Сторож snakeyaml-2 --jar (fail-closed)'
+        id: guard
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/src"
+          JAR="${{ steps.jar.outputs.jar_path }}"
+          test -n "$JAR" || { echo 'NO_JAR_PATH'; exit 1; }
+          python3 tools/проверка-snakeyaml-2.py --jar "$JAR"
+
+      - name: '8.5d. Мутация отсутствующего класса (сторож обязан краснеть)'
+        id: mut
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/src"
+          JAR="${{ steps.jar.outputs.jar_path }}"
+          test -n "$JAR" || { echo 'NO_JAR_PATH'; exit 1; }
           cp "$JAR" "$RUNNER_TEMP/mutant.jar"
           python3 - <<'PY'
           import os, zipfile
@@ -256,18 +282,8 @@ jobs:
           set -e
           if [ "$MUT_CODE" -ne 0 ]; then
             echo 'MUTATION_VERDICT=RED_OK (сторож поймал удалённый класс)'
-            MV="MUT=RED_OK"
           else
             echo 'MUTATION_VERDICT=GREEN_BAD (сторож НЕ поймал мутацию)'
-            MV="MUT=GREEN_BAD"
-          fi
-          echo "SNAKE_EXIT=$MAIN_CODE MUTATION_EXIT=$MUT_CODE"
-          rep="JAR=$(basename "$JAR"); $COUNTS; SNAKE_EXIT=$MAIN_CODE; $MV"
-          echo "report=$rep" >> "$GITHUB_OUTPUT"
-          if [ "$MAIN_CODE" -eq 0 ] && [ "$MUT_CODE" -ne 0 ]; then
-            echo 'VERDICT=SNAKE_OK'
-          else
-            echo 'VERDICT=SNAKE_FAIL'
             exit 1
           fi
 
