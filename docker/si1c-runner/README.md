@@ -75,6 +75,12 @@ docker run -d --name si1c-ci --restart unless-stopped \
 Файловые bind-моунты именно на `.runner`/`.credentials` (а не на весь каталог
 `actions-runner`) — иначе маскируются бинарники раннера.
 
+⚠️ **Runtime-риск uid (ревью №14, 01.12.2026):** файлы `.runner`/`.credentials` создаются
+под uid хоста, а раннер в контейнере работает как `runner` (uid 1000). Если uid владельца
+файлов на хосте ≠ 1000, `run.sh` не прочитает регистрацию (`credentials` chmod 600).
+Смягчение перед `docker run`: `chown 1000:1000 ~/si1c-runner-state/.runner ~/si1c-runner-state/.credentials`
+(права 600 сохранить). Проверить на окне пересоздания.
+
 ## Мерка приёмки (из #640 §4)
 
 ```bash
@@ -85,7 +91,15 @@ docker exec si1c-ci /opt/apache-maven-3.9.9/bin/mvn -v
 docker exec si1c-ci pytest --version       # 6.2.5
 docker exec si1c-ci gh --version           # 2.106.0
 docker exec si1c-ci ls /opt/si-edt /opt/1cv8
+docker exec si1c-ci cat /etc/si1c-runner-versions.txt   # пины слоя 1 — сверить с эталоном §1
 ```
+
+Пины и checksums (перенос блокеров ревью №14 от 01.12.2026, агент №13, 20.12.2026):
+base-image — digest `ubuntu:22.04@sha256:f8094bc5…`; JDK — версионный URL `jdk-17.0.21.1+2`
++ sha256; Maven/gh/runner — sha512/sha256 к каждому артефакту; apt слоя 1 — точные
+deb-версии (`pkg=version`), снимок установленного пишется в `/etc/si1c-runner-versions.txt`;
+`installdependencies.sh` заменён пинованным слоем 1. Сборка при устаревании пинов падает
+громко (deb удалён из архива) — это задумано.
 
 Раннер должен снова появиться online в `Lavren73/SI-MCP` → Settings → Actions → Runners.
 После успешной проверки старый контейнер `si1c-ci.old` удаляется отдельным решением владельца.
